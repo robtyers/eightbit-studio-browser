@@ -1,6 +1,6 @@
 /** Owns only presentation buffers; the Rust board generates every sample. */
 export class MonitorAudio {
-  constructor(private readonly sampleRate: 44100 | 48000 = 48000) {}
+  constructor(private readonly sampleRate: 44100 | 48000 = 48000, private readonly keepBufferedContinuity = false) {}
   private context: AudioContext | undefined;
   private sources = new Set<AudioBufferSourceNode>();
   private nextTime = 0;
@@ -27,7 +27,10 @@ export class MonitorAudio {
     source.connect(context.destination);
     source.onended = () => { source.disconnect(); this.sources.delete(source); };
     this.sources.add(source);
-    const start = Math.max(context.currentTime + 0.02, this.nextTime);
+    const now = context.currentTime;
+    const start = this.keepBufferedContinuity && this.nextTime >= now + 0.005
+      ? this.nextTime
+      : Math.max(now + 0.02, this.nextTime);
     source.start(start);
     this.nextTime = start + buffer.duration;
   }

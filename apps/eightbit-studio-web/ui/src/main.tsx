@@ -8,7 +8,7 @@ import "@eightbitstudio/workbench/macos.css";
 import "@eightbitstudio/browser-workbench/styles.css";
 import { WorkerEngine } from "./engine";
 import { Emulator } from "./Emulator";
-import { Monitor, SpectrumMonitor, C64Monitor, VectrexMonitor, browserDevelopmentDebug, browserOriginalRuntime } from "./Monitor";
+import { Monitor, SpectrumMonitor, C64Monitor, BbcMonitor, VectrexMonitor, browserDevelopmentDebug, browserOriginalRuntime } from "./Monitor";
 const engine = new WorkerEngine();
 function App() {
   const [originalProfile, setOriginalProfile] = useState<OriginalRuntimeProfile | null>(null);
@@ -34,7 +34,7 @@ function App() {
     }).catch(() => { if (!controller.signal.aborted) setError(true); });
     return () => controller.abort();
   }, [attempt]);
-  return machines ? <BrowserWorkbench machines={machines} engine={engine} Emulator={Emulator} Monitor={Monitor} SpectrumMonitor={SpectrumMonitor} C64Monitor={C64Monitor} VectrexMonitor={VectrexMonitor} DevelopmentDebugger={browserDevelopmentDebug} OriginalRuntime={browserOriginalRuntime} originalProfile={originalProfile} originalProfiles={originalProfiles} assetBase={import.meta.env.BASE_URL} /> : <main className="browser-output"><h1>Eightbit Studio</h1><p role="status">{error ? "The browser tools could not load. Your saved projects remain on this device." : "Preparing your studio…"}</p>{error && <button type="button" onClick={() => setAttempt((value) => value + 1)}>Try again</button>}</main>;
+  return machines ? <BrowserWorkbench machines={machines} engine={engine} Emulator={Emulator} Monitor={Monitor} SpectrumMonitor={SpectrumMonitor} C64Monitor={C64Monitor} BbcMonitor={BbcMonitor} VectrexMonitor={VectrexMonitor} DevelopmentDebugger={browserDevelopmentDebug} OriginalRuntime={browserOriginalRuntime} originalProfile={originalProfile} originalProfiles={originalProfiles} assetBase={import.meta.env.BASE_URL} /> : <main className="browser-output"><h1>Eightbit Studio</h1><p role="status">{error ? "The browser tools could not load. Your saved projects remain on this device." : "Preparing your studio…"}</p>{error && <button type="button" onClick={() => setAttempt((value) => value + 1)}>Try again</button>}</main>;
 }
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<App />);

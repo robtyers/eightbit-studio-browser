@@ -2,8 +2,9 @@
 //!
 //! Documented opcodes only. Optional bus interrupt sampling observes device edges
 //! during instructions. The board owns bounded DMA/RDY waits inside bus accesses.
-//! No host I/O, firmware, assembler, family or application dependency is present.
+//! No host I/O, firmware, family or application dependency is present.
 
+pub mod encoding;
 mod instructions;
 use instructions::{Mode, Op, decode};
 

@@ -112,8 +112,10 @@ dependencies = [
 name = "eightbit-acorn-core"
 version = "0.5.3"
 dependencies = [
+ "eightbit-mos6502-core",
  "eightbit-source-core",
  "eightbit-targets",
+ "serde",
  "serde_json",
 ]
 

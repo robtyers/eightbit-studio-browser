@@ -18,6 +18,8 @@ use wasm_bindgen::prelude::wasm_bindgen;
 mod vectrex;
 pub use vectrex::VectrexOriginalRuntime;
 mod assembly;
+mod bbc;
+pub use bbc::BbcOriginalRuntime;
 mod c64;
 pub use c64::C64OriginalRuntime;
 mod machines;
@@ -460,7 +462,12 @@ fn process(metadata: &str, bytes: &[u8]) -> Value {
                 return match if project.kind == project::Kind::Assembly {
                     machines::build_original_assembly(&project)
                 } else {
-                    machines::build(&project.target, &project.source)
+                    machines::build(&project.target, &project.source).and_then(|mut result| {
+                        if project.target == "bbc-model-b" {
+                            result["projectRevision"] = project::revision(&project)?.into();
+                        }
+                        Ok(result)
+                    })
                 } {
                     Ok(result) => success(result),
                     Err(error) => failure(&error),

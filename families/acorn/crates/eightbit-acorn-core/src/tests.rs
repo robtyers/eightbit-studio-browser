@@ -416,6 +416,47 @@ fn authoritative_help_examples_build_and_retain_template_parity() {
     assert!(html.contains(PROFILES[0].basic_template.trim()));
 }
 
+pub(super) fn bbc_disc_examples() -> [(&'static str, String, [&'static str; 2]); 2] {
+    let basic = "10 MODE 7\n20 PRINT \"BBC ACCEPTANCE 42\"\n30 PRINT FNdouble(21)\n40 GOTO 60\n50 PRINT \"WRONG BRANCH\"\n60 PROCgreet\n70 END\n80 DEF FNdouble(n)=n*2\n90 DEF PROCgreet\n100 PRINT \"BBC PROC OK\"\n110 ENDPROC\n";
+    let mut assembly = ".org $1900\n".to_owned();
+    for byte in b"BBC ASM OK\r\n" {
+        writeln!(assembly, "LDA #{byte}\nJSR $FFEE").unwrap();
+    }
+    assembly.push_str("RTS\n");
+    [
+        (
+            "basic",
+            basic.to_owned(),
+            ["BBC ACCEPTANCE 42", "BBC PROC OK"],
+        ),
+        ("assembly", assembly, ["BBC ASM OK", "BBC ASM OK"]),
+    ]
+}
+
+pub(super) fn build_boot_disc(
+    parent: &std::path::Path,
+    kind: &str,
+    source: &str,
+    assembler: &std::path::Path,
+) -> Vec<u8> {
+    let project = ENGINE
+        .create(parent, "real-bbc", "acorn", "bbc-model-b", kind)
+        .unwrap();
+    ENGINE
+        .save(&project.root, &project.revision, source)
+        .unwrap();
+    let result = ENGINE
+        .build(
+            &project.root,
+            (kind == "assembly").then_some(assembler),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    ENGINE
+        .fresh_media(&project.root, &result.revision, &result.sha256)
+        .unwrap()
+}
+
 #[test]
 #[ignore = "requires EIGHTBIT_BBC_MAME, EIGHTBIT_BBC_ROMS, EIGHTBIT_BBC_ROM_SHA256 and EIGHTBIT_CA65; real BBC ROM execution"]
 fn real_bbc_disc_autoboot() {
@@ -435,42 +476,13 @@ fn real_bbc_disc_autoboot() {
     let assembler = std::env::var_os("EIGHTBIT_CA65")
         .map(std::path::PathBuf::from)
         .expect("Set EIGHTBIT_CA65");
-    let basic_source = "10 MODE 7\n20 PRINT \"BBC ACCEPTANCE 42\"\n30 PRINT FNdouble(21)\n40 GOTO 60\n50 PRINT \"WRONG BRANCH\"\n60 PROCgreet\n70 END\n80 DEF FNdouble(n)=n*2\n90 DEF PROCgreet\n100 PRINT \"BBC PROC OK\"\n110 ENDPROC\n";
-    let mut assembly_source = ".org $1900\n".to_owned();
-    for byte in b"BBC ASM OK\r\n" {
-        writeln!(assembly_source, "LDA #{byte}\nJSR $FFEE").unwrap();
-    }
-    assembly_source.push_str("RTS\n");
-    for (kind, source, markers) in [
-        ("basic", basic_source, ["BBC ACCEPTANCE 42", "BBC PROC OK"]),
-        (
-            "assembly",
-            assembly_source.as_str(),
-            ["BBC ASM OK", "BBC ASM OK"],
-        ),
-    ] {
+    for (kind, source, markers) in bbc_disc_examples() {
         let root = tempfile::tempdir().unwrap();
-        let built = ENGINE
-            .create(root.path(), "real-bbc", "acorn", "bbc-model-b", kind)
-            .unwrap();
-        ENGINE.save(&built.root, &built.revision, source).unwrap();
-        let result = ENGINE
-            .build(
-                &built.root,
-                (kind == "assembly").then_some(assembler.as_path()),
-                &AtomicBool::new(false),
-            )
-            .unwrap();
+        let disc = build_boot_disc(root.path(), kind, &source, &assembler);
         let directory = root.path().join("run");
         fs::create_dir(&directory).unwrap();
         let media = directory.join("program.ssd");
-        fs::write(
-            &media,
-            ENGINE
-                .fresh_media(&built.root, &result.revision, &result.sha256)
-                .unwrap(),
-        )
-        .unwrap();
+        fs::write(&media, disc).unwrap();
         let (mut args, staged_identity) =
             runtime::prepare_run(&PROFILES[0], &roms, &directory, &media).unwrap();
         assert_eq!(staged_identity, expected.to_ascii_lowercase());
@@ -487,16 +499,24 @@ emu.register_frame_done(function()
   chars[#chars+1] = string.char(byte >= 32 and byte <= 126 and byte or 32)
  end
  local text = table.concat(chars)
+ local last = text:find("SECOND_MARKER", 1, true)
+ local returned, function_result = false, FIXTURE_IS_ASSEMBLY
+ for start = 1, #text, 40 do
+  local row = text:sub(start, start + 39)
+  if last and start >= last + #"SECOND_MARKER" and row:sub(1, 1) == ">" then returned = true end
+  if row:match("^%s*42%s*$") then function_result = true end
+ end
  local output = io.open("observed.txt", "w")
- output:write(tostring(text:find("FIRST_MARKER",1,true) ~= nil),"\n",tostring(text:find("SECOND_MARKER",1,true) ~= nil),"\n",tostring(text:find("WRONG BRANCH",1,true) == nil),"\n")
+ output:write(tostring(text:find("FIRST_MARKER",1,true) ~= nil),"\n",tostring(last ~= nil),"\n",tostring(text:find("WRONG BRANCH",1,true) == nil),"\n",tostring(returned),"\n",tostring(function_result),"\n")
  output:close()
 end)
-"#.replace("FIRST_MARKER", markers[0]).replace("SECOND_MARKER", markers[1]))).unwrap();
+"#.replace("FIRST_MARKER", markers[0]).replace("SECOND_MARKER", markers[1]).replace("FIXTURE_IS_ASSEMBLY", if kind == "assembly" { "true" } else { "false" }))).unwrap();
         args.extend([
             "-video".into(),
             "none".into(),
             "-sound".into(),
             "none".into(),
+            "-nothrottle".into(),
             "-seconds_to_run".into(),
             "14".into(),
             "-script".into(),
@@ -518,7 +538,7 @@ end)
         );
         assert_eq!(
             fs::read_to_string(directory.join("observed.txt")).unwrap(),
-            "true\ntrue\ntrue\n",
+            "true\ntrue\ntrue\ntrue\ntrue\n",
             "BBC did not execute the original {kind} example correctly"
         );
     }

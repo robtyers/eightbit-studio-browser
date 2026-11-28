@@ -13,9 +13,11 @@ native = []
 [dependencies]
 eightbit-source-core = { path = "../../../../crates/eightbit-source-core" }
 eightbit-targets = { path = "../../../../crates/eightbit-targets" }
+eightbit-mos6502-core = { path = "../../../../cpu/mos6502/eightbit-mos6502-core" }
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 
 [lints]
 workspace = true

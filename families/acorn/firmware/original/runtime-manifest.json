@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "profile": "eightbit-bbc-model-b-original-2",
+  "imageBytes": 33728,
+  "imageSha256": "ed927585208fd463cfd7bab2222b0ecf2f429df64658223121b2a9edc3ce89b7",
+  "basicSha256": "83e74ab4d2a4ef42f3105d0faf5049b5c1358f0aca66274305e862c7c7e1f1bd",
+  "mosSha256": "a39d222cc0cbc956dbc9161a4cfe4d784a0c4aacfc715340f9a3dca5d44205c2",
+  "glyphsSha256": "767594823cfebc90ede025fe622cc751f63d7ded3bfdf71dde89669159c7d24e",
+  "builderSha256": "47ac6207c27119d93b77e82756a2eff20a2f0d17c0fed643eed1f305dfc54862",
+  "sourceSha256": {
+    "basic-arrays.inc": "a93f28f113020fe80c2be1a94cbc7d771032a5f9b7b7d9465623432cdf5011cc",
+    "basic-assembler.inc": "57468073a66942f2d4b650c2965f5add7c0a3ea0b413358784b259b6246940e7",
+    "basic-expression.inc": "9224cbecde27a0585e3696d251608e97b2471d03d4da9108696e05ca1820fcc5",
+    "basic-keywords.inc": "87a1915132140df2bba52fabb84fc9e7791e9b34c62cb87a00ea5e954acdb92d",
+    "basic-mos-contract.inc": "f49d480bf736888eb137b116661923967ceab6866953f7bd71fab20c6fc6738b",
+    "basic-opcodes.inc": "446bfdbf73a9df296515117033ca99d1720778518bc4f0d6c29ee3bf068fe201",
+    "basic-program.inc": "555d556aa686461413e490c4289955127cd59cee758d79e579391b85b1dd31e9",
+    "basic-real.inc": "636243a2bd9e0c56bb4ff43663a459c552937073146daf5b9c2e6afed2c3a08b",
+    "basic-services.inc": "36816b90067b934e30dd7030c3627ecda15cc81402050ee6cb25896856bcad03",
+    "basic-statements.inc": "1bb3cafe62554f9aa4ab7dc67d9ed77423e1498533538b7afff5bcd59fc3ad0f",
+    "basic.s": "88ab608a053ab4d660a687f409512eb304b1ea0ff2f45b4f9d427ef3d70ca062",
+    "characters.txt": "f90709bf7504d7938b274d3991247d60b09255a248552e88c7f0c6d1df172a76",
+    "dfs-save.inc": "a6a3b99880466a710adae45b415171291e8a8f47d4bd15ab81670c610108fcf9",
+    "dfs.s": "0923bc9ab683d471102a8cb2de67545cf7f2aa5be9b80484b1eb2d1c9075db45",
+    "linker.cfg": "24f9f46ab87791417df1029c34923a83ab890af5f833ff630b96ed8216eb354a",
+    "mos-bitmap.inc": "b1edcaadba60fae8f2578030ca58cd6e481644435d85e06d20ded0167c3dd376",
+    "mos-sound.inc": "ea52b12a1a38840cdc7a5f672eca2de1be4e480153d3e989510945010a095dff",
+    "mos.s": "eab355f29fc3fe662f325fe944c7649516ffe5bce22440ead93a0ab9c6b92511"
+  }
+}

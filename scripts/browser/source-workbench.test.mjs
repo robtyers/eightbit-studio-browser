@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { cpSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
-import { browserSharedFiles, browserSharedExport, excludedBrowserSource } from './source-workbench.mjs';
+import { browserSharedFiles, browserSharedExport, excludedBrowserSource, originalBbcDirectory, originalBbcFiles, originalBbcManifest } from './source-workbench.mjs';
 const root = resolve(import.meta.dirname, '../..');
 const imports = source => Array.from(source.matchAll(/(?:from\s*|import\s*)["']([^"']+)["']/g), match => match[1]);
 test('retained browser shared source is closed over local imports and explicit exports', () => {
@@ -64,6 +65,14 @@ test('browser source excludes overflow qualification and retains every portable 
     copy('families/commodore/firmware/original');
     const c64 = JSON.parse(readFileSync(join(temporary,'families/commodore/firmware/original/runtime-manifest.json'),'utf8'));
     assert.equal(readFileSync(join(temporary,'families/commodore/firmware/original/runtime.c64rom')).length,c64.imageBytes);
+    assert.ok(packaging.includes('...originalBbcFiles(bbcReceipt)'));
+    const bbcReceipt = JSON.parse(readFileSync(join(root, originalBbcManifest), 'utf8'));
+    const bbcFiles = originalBbcFiles(bbcReceipt);
+    for (const path of [...bbcFiles, 'scripts/build-bbc-original.py']) copy(path);
+    execFileSync('python3', ['scripts/build-bbc-original.py', '--verify'], { cwd: temporary, timeout: 30_000 });
+    const foreign = `${originalBbcDirectory}/saa5050`;
+    writeFileSync(join(temporary, foreign), 'Extraneous firmware fixture');
+    assert.ok(!bbcFiles.includes(foreign));
     for (const path of ['cpu/z80/firmware/original', 'families/zx81/firmware/original']) {
       assert.ok(packaging.includes(`'${path}'`), `Missing original Z80 source input ${path}`);
       copy(path);

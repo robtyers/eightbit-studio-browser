@@ -1,16 +1,17 @@
 import { originalRuntimeCapability } from "@eightbitstudio/workbench/services/originalRuntime";
-import { MONITOR_REQUEST_LIMIT, MONITOR_RESPONSE_LIMIT } from "@eightbitstudio/workbench/services/monitorProtocol";
+import { BBC_SSD_BYTES, MONITOR_REQUEST_LIMIT, MONITOR_RESPONSE_LIMIT } from "@eightbitstudio/workbench/services/monitorProtocol";
 import { ORIGINAL_DEBUG_REQUEST_LIMIT, ORIGINAL_DEBUG_RESPONSE_LIMIT } from "@eightbitstudio/workbench/services/originalBasicDebug";
-import { record, machineMediaIdentity, MAX_FILE_BYTES } from "@eightbitstudio/browser-workbench/contracts";
-export interface MonitorCore { command: (request: string) => unknown; debugState: () => unknown; debugCommand: (request: string) => unknown }
-export type MonitorLoader = (sessionId: number, firmware: "monitor" | "basic-development" | "original" | "spectrum-development" | "c64-original" | "vectrex-original", launch: unknown, debugSource: unknown, originalMedia?: unknown) => Promise<MonitorCore>;
+import { BBC_PROJECT_LAUNCH_BYTES, record, machineMediaIdentity, MAX_FILE_BYTES } from "@eightbitstudio/browser-workbench/contracts";
+export interface MonitorCore { command: (request: string) => unknown; mediaCommand?: (request: string) => unknown; debugState: () => unknown; debugCommand: (request: string) => unknown }
+export type WorkerFirmware = "monitor" | "basic-development" | "original" | "spectrum-development" | "c64-original" | "bbc-original" | "vectrex-original";
+export type MonitorLoader = (sessionId: number, firmware: WorkerFirmware, launch: unknown, debugSource: unknown, originalMedia?: unknown) => Promise<MonitorCore>;
 function session(value: unknown): value is number { return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 0xffffffff; }
 function bounded(json: string, limit: number) { if (json.length > limit || new TextEncoder().encode(json).length > limit) throw new Error("Request or response is too large"); return json; }
 /** One worker, one fixed owner, one in-flight operation, one Rust execution owner. */
 export function monitorWorkerHost(load: MonitorLoader, post: (reply: unknown) => void, capability: (target?: string) => Promise<unknown> = async () => { throw new Error("Original capability unavailable"); }) {
   let runtime: MonitorCore | undefined;
   let owner: number | undefined;
-  let selected: "monitor" | "basic-development" | "original" | "spectrum-development" | "c64-original" | "vectrex-original" | undefined;
+  let selected: WorkerFirmware | undefined;
   let originalTarget: string | undefined;
   let busy = false;
   let failed = false;
@@ -44,8 +45,10 @@ export function monitorWorkerHost(load: MonitorLoader, post: (reply: unknown) =>
       if (!record(data.request) || !session(data.request.sessionId)) throw new Error("Invalid owner");
       const { request, firmware = "monitor", launch, debugSource, originalMedia } = data;
       const sessionId = request.sessionId;
-      if (!session(sessionId) || (firmware !== "monitor" && firmware !== "basic-development" && firmware !== "original" && firmware !== "spectrum-development" && firmware !== "c64-original" && firmware !== "vectrex-original")) throw new Error("Invalid firmware");
-      if ((firmware === "spectrum-development" || firmware === "c64-original" || firmware === "vectrex-original") && (debugSource !== undefined || originalMedia !== undefined)) throw new Error("Invalid Spectrum launch");
+      if (!session(sessionId) || (firmware !== "monitor" && firmware !== "basic-development" && firmware !== "original" && firmware !== "spectrum-development" && firmware !== "c64-original" && firmware !== "bbc-original" && firmware !== "vectrex-original")) throw new Error("Invalid firmware");
+      const familyLaunch = firmware === "spectrum-development" || firmware === "c64-original" || firmware === "bbc-original" || firmware === "vectrex-original";
+      if (familyLaunch && (debugSource !== undefined || originalMedia !== undefined)) throw new Error("Invalid family launch");
+      if (!runtime && firmware === "bbc-original" && launch === undefined) throw new Error("BBC requires a checked project build");
       if ((owner !== undefined && owner !== sessionId) || (selected !== undefined && selected !== firmware)) throw new Error("Session ownership is fixed");
       if ((runtime || firmware === "monitor") && (launch !== undefined || debugSource !== undefined || originalMedia !== undefined)) throw new Error("Launch is fixed");
       if (firmware === "original" && selected !== "original") throw new Error("Original firmware identity must be acknowledged before launch");
@@ -60,21 +63,28 @@ export function monitorWorkerHost(load: MonitorLoader, post: (reply: unknown) =>
         machineMediaIdentity(originalMedia.identity);
         if (originalMedia.breakpointAddress !== undefined && (typeof originalMedia.breakpointAddress !== "number" || !Number.isInteger(originalMedia.breakpointAddress) || originalMedia.breakpointAddress < 0 || originalMedia.breakpointAddress > 65535)) throw new Error("Invalid machine breakpoint");
       }
-      const json = bounded(JSON.stringify(request), firmware === "spectrum-development" ? 5 * 1024 * 1024 : MONITOR_REQUEST_LIMIT);
-      const initialLaunch = launch ?? (firmware === "spectrum-development" || firmware === "c64-original" || firmware === "vectrex-original" ? undefined : { schemaVersion: 1, backend: "original-development", target: "dragon32", cassette: null });
+      const media = firmware === "bbc-original" && record(request.command)
+        && typeof request.command.operation === "string" && request.command.operation.startsWith("bbc-disc-");
+      if (media && record(request.command) && request.command.operation === "bbc-disc-mount"
+        && (!Array.isArray(request.command.bytes) || request.command.bytes.length !== BBC_SSD_BYTES)) throw new Error("Invalid BBC disc size");
+      const requestLimit = media ? BBC_SSD_BYTES * 4 + 1024 : firmware === "spectrum-development" ? 5 * 1024 * 1024 : MONITOR_REQUEST_LIMIT;
+      const json = bounded(JSON.stringify(request), requestLimit);
+      const initialLaunch = launch ?? (familyLaunch ? undefined : { schemaVersion: 1, backend: "original-development", target: "dragon32", cassette: null });
       if (debugSource !== undefined) bounded(JSON.stringify(debugSource), 7 * 1024 * 1024);
-      else if (initialLaunch !== undefined) bounded(JSON.stringify(initialLaunch), firmware === "vectrex-original" ? 1024 * 1024 : firmware === "spectrum-development" || firmware === "c64-original" ? 512 * 1024 : MONITOR_REQUEST_LIMIT);
+      else if (initialLaunch !== undefined) bounded(JSON.stringify(initialLaunch),
+        firmware === "bbc-original" && record(initialLaunch) && "project" in initialLaunch ? BBC_PROJECT_LAUNCH_BYTES
+          : firmware === "vectrex-original" ? 1024 * 1024 : familyLaunch ? 512 * 1024 : MONITOR_REQUEST_LIMIT);
       owner = sessionId; selected = firmware;
       if (!runtime) {
         try { runtime = await load(sessionId, firmware, initialLaunch, debugSource, originalMedia); }
         catch (error) { failed = true; throw error; }
       }
-      const encoded = runtime.command(json);
+      const encoded = media ? runtime.mediaCommand?.(json) : runtime.command(json);
       if (typeof encoded !== "string") throw new Error("Invalid monitor response");
       const frame: unknown = JSON.parse(bounded(encoded, MONITOR_RESPONSE_LIMIT));
       post({ id, frame });
     } catch (error) {
-      const message = typeof error === "string" && /^(?:DME(?:100[1-7]|130[0-4]|140[0-9]|150[0-9])|S48(?:RUN|ASM|EMU|CPU)100[0-9]|C64RUN100[0-2]):/.test(error) ? error.slice(0, 256) : "Cannot process this monitor operation.";
+      const message = typeof error === "string" && /^(?:DME(?:100[1-7]|130[0-4]|140[0-9]|150[0-9])|S48(?:RUN|ASM|EMU|CPU)100[0-9]|(?:C64|BBC)RUN100[0-2]|DBBC(?:10[45]|12[01]|20[1-9])):/.test(error) ? error.slice(0, 256) : "Cannot process this monitor operation.";
       post({ id, error: message });
     } finally { busy = false; }
   };

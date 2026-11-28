@@ -17,6 +17,7 @@ export interface BuildResult {
   tokenBytes: number;
   cassetteSha256: string;
   sourceSha256?: string;
+  projectRevision?: string;
   roundTripVerified: boolean;
   cartridgeVerified?: boolean;
   assembly?: { buildId: string; loadAddress: number; entryAddress: number };
@@ -26,6 +27,14 @@ export interface MachineMediaIdentity { schemaVersion: 1; input: MediaInput; inp
 export interface OriginalRuntimeSource { schemaVersion: 1; target?: "dragon32" | "dragon64" | "dragon64-native"; source: string; sourceSha256: string; cassetteSha256: string; breakpointLine?: number }
 export interface SpectrumSourceLaunch { schemaVersion: 1; target: SpectrumMachine; kind: "basic" | "assembly"; source: string; sourcePath: string; revision: string; sourceSha256: string; cassetteSha256: string; breakpointLine?: number }
 export interface C64SourceLaunch { schemaVersion: 1; target: "c64-pal"; source: string; sourceSha256: string; prgSha256: string }
+export type BbcBreakpoint = { kind: "default" } | { kind: "source"; sourceLine: number } | { kind: "address"; address: number };
+export const BBC_PROJECT_LAUNCH_BYTES = 4 * 1024 * 1024;
+export type BbcSourceLaunch = {
+  schemaVersion: 1; target: "bbc-model-b"; sourceSha256: string; ssdSha256: string;
+} & (
+  { source: string; project?: never; revision?: never; debug?: never } |
+  { project: import("./projects").ProjectSnapshot; revision: string; debug?: BbcBreakpoint }
+);
 export interface OriginalRuntimeMedia { kind: "machine-code"; identity: MachineMediaIdentity; bytes: Uint8Array; breakpointAddress?: number }
 export interface OriginalRuntimeAssembly { kind: "assembly-source"; schemaVersion: 1; project: import("./projects").ProjectSnapshot; buildId: string; cassetteSha256: string; debug?: { kind: "address"; address: number } | { kind: "source"; sourceLine: number; sourceUri?: string } }
 export type OriginalRuntimeInput = OriginalRuntimeSource | OriginalRuntimeMedia | OriginalRuntimeAssembly;
@@ -74,13 +83,15 @@ export function buildResult(value: unknown): BuildResult {
   if (!record(data.summary) || !Number.isSafeInteger(data.summary.tokenBytes) || typeof data.summary.cassetteSha256 !== "string" || !/^[0-9a-f]{64}$/.test(data.summary.cassetteSha256) || !Array.isArray(data.cassette) || data.cassette.length > MAX_FILE_BYTES || !data.cassette.every((byte: unknown) => typeof byte === "number" && Number.isInteger(byte) && byte >= 0 && byte <= 255) || typeof data.roundTripVerified !== "boolean") throw new Error("Invalid build response.");
   const sourceSha256 = data.summary.sourceSha256;
   if (sourceSha256 !== undefined && (typeof sourceSha256 !== "string" || !/^[0-9a-f]{64}$/.test(sourceSha256))) throw new Error("Invalid source identity.");
+  const projectRevision = data.projectRevision;
+  if (projectRevision !== undefined && (typeof projectRevision !== "string" || !/^[0-9a-f]{64}$/.test(projectRevision))) throw new Error("Invalid project build identity.");
   let assembly: BuildResult["assembly"];
   if (data.assembly !== undefined) {
     if (!record(data.assembly) || typeof data.assembly.buildId !== "string" || !/^[a-f0-9]{64}$/.test(data.assembly.buildId)) throw new Error("Invalid assembly build identity.");
     assembly = { buildId: data.assembly.buildId, ...assemblyAddresses(data.assembly) };
   }
   if (data.cartridgeVerified !== undefined && typeof data.cartridgeVerified !== "boolean") throw new Error("Invalid cartridge validation receipt.");
-  return { ...(data.cartridgeVerified === undefined ? {} : {cartridgeVerified:data.cartridgeVerified}), sourceSha256, cassette: Uint8Array.from(data.cassette), tokenBytes: Number(data.summary.tokenBytes), cassetteSha256: data.summary.cassetteSha256, roundTripVerified: data.roundTripVerified, ...(assembly ? { assembly } : {}) };
+  return { ...(data.cartridgeVerified === undefined ? {} : {cartridgeVerified:data.cartridgeVerified}), sourceSha256, ...(projectRevision === undefined ? {} : { projectRevision }), cassette: Uint8Array.from(data.cassette), tokenBytes: Number(data.summary.tokenBytes), cassetteSha256: data.summary.cassetteSha256, roundTripVerified: data.roundTripVerified, ...(assembly ? { assembly } : {}) };
 }
 export function cassetteAudio(value: unknown): Uint8Array {
   const data = result(value);
@@ -123,7 +134,7 @@ export function machineCatalog(value: unknown): BrowserMachine[] {
     if (item.defaultRuntime !== undefined && item.defaultRuntime !== item.runtime && !((["dragon32", "dragon64", "dragon64-native"].includes(item.id) || originalSpectrumTarget(item.id)) && item.defaultRuntime === "original")) throw new Error("Invalid default runtime.");
     const defaultRuntime = item.defaultRuntime === "original" ? "original" : item.runtime;
     const romNames: string[] = [];
-    if (item.assemblySample !== undefined && (item.id !== "vectrex" && !originalSpectrumTarget(item.id) || typeof item.assemblySample !== "string" || item.assemblySample.length > 128 * 1024)) throw new Error("Invalid assembly template.");
+    if (item.assemblySample !== undefined && (item.id !== "vectrex" && item.id !== "bbc-model-b" && !originalSpectrumTarget(item.id) || typeof item.assemblySample !== "string" || item.assemblySample.length > 128 * 1024)) throw new Error("Invalid assembly template.");
     for (const name of item.romNames) { if (typeof name !== "string") throw new Error("Invalid firmware name."); romNames.push(name); }
     machines.push({ id: item.id, label: item.label, cpu: item.cpu, extension: item.extension, manifest: item.manifest, runtime: item.runtime, ...(item.defaultRuntime === undefined ? {} : { defaultRuntime }), romSize: Number(item.romSize), romNames, sample: item.sample, ...(typeof item.assemblySample === "string" ? {assemblySample:item.assemblySample} : {}) });
   }

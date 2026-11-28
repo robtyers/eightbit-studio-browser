@@ -5,25 +5,32 @@ import { originalRuntimeCapability, type OriginalRuntimeProfile } from "@eightbi
 import { DevelopmentHostConnection } from "@eightbitstudio/workbench/services/developmentHost";
 import { OriginalHostConnection, type OriginalHostReply } from "@eightbitstudio/workbench/services/originalMachineDebug";
 import type { OriginalDebugReply } from "@eightbitstudio/workbench/services/originalBasicDebug";
-import { useEffect, useMemo, useRef } from "react";
-import type { C64MonitorProps, SpectrumMonitorProps } from "@eightbitstudio/browser-workbench";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import type { BbcMonitorProps, C64MonitorProps, SpectrumMonitorProps } from "@eightbitstudio/browser-workbench";
+import type { WorkerFirmware } from "./monitorWorkerHost";
 type SpectrumControl={operation:"pause"}|{operation:"step"|"continue";stopId:number};
 import { MonitorConsole, MONITOR_CASSETTE_LIMIT, type MonitorCommand } from "@eightbitstudio/workbench/components/MonitorConsole";
-import { record, machineMediaIdentity, MAX_FILE_BYTES, type OriginalRuntimeSource, type OriginalRuntimeInput, type OriginalRuntimeMedia, type OriginalRuntimeAssembly, type SpectrumSourceLaunch, type C64SourceLaunch } from "@eightbitstudio/browser-workbench/contracts";
+import { BBC_PROJECT_LAUNCH_BYTES, record, machineMediaIdentity, MAX_FILE_BYTES, type OriginalRuntimeSource, type OriginalRuntimeInput, type OriginalRuntimeMedia, type OriginalRuntimeAssembly, type SpectrumSourceLaunch, type C64SourceLaunch, type BbcSourceLaunch } from "@eightbitstudio/browser-workbench/contracts";
 
 export type { OriginalRuntimeSource } from "@eightbitstudio/browser-workbench/contracts";
 export interface DevelopmentDebugSource extends OriginalRuntimeSource { breakpointLine: number }
 let nextSession = 0;
 export class MonitorWorker {
   readonly sessionId = ++nextSession;
-  constructor(private readonly firmware: "monitor" | "basic-development" | "original" | "spectrum-development" | "c64-original" | "vectrex-original" = "monitor", cassette?: Uint8Array, cassetteSha256?: string, debugSource?: OriginalRuntimeSource | OriginalRuntimeAssembly, expectedProfile?: OriginalRuntimeProfile, originalMedia?: OriginalRuntimeMedia, spectrumSource?: SpectrumSourceLaunch, spectrumTarget: SpectrumMachine = "spectrum48", c64Source?: C64SourceLaunch, vectrexSource?:VectrexSourceLaunch) {
+  constructor(private readonly firmware: WorkerFirmware = "monitor", cassette?: Uint8Array, cassetteSha256?: string, debugSource?: OriginalRuntimeSource | OriginalRuntimeAssembly, expectedProfile?: OriginalRuntimeProfile, originalMedia?: OriginalRuntimeMedia, spectrumSource?: SpectrumSourceLaunch, spectrumTarget: SpectrumMachine = "spectrum48", mosSource?: C64SourceLaunch | BbcSourceLaunch, vectrexSource?:VectrexSourceLaunch) {
     if (firmware === "vectrex-original") {
-      if (!vectrexSource || cassette || debugSource || expectedProfile || originalMedia || spectrumSource || c64Source || JSON.stringify(vectrexSource).length>1024*1024) {this.invalid="Invalid Vectrex launch.";return;}
+      if (!vectrexSource || cassette || debugSource || expectedProfile || originalMedia || spectrumSource || mosSource || JSON.stringify(vectrexSource).length>1024*1024) {this.invalid="Invalid Vectrex launch.";return;}
       this.launch=structuredClone(vectrexSource);return;
     }
-    if (firmware === "c64-original") {
-      if (!c64Source || cassette || debugSource || expectedProfile || originalMedia || spectrumSource || JSON.stringify(c64Source).length > 256 * 1024) { this.invalid = "Invalid C64 launch."; return; }
-      this.launch = structuredClone(c64Source); return;
+    if (firmware === "c64-original" || firmware === "bbc-original") {
+      const bbc = firmware === "bbc-original";
+      const launchLimit = mosSource?.target === "bbc-model-b" && mosSource.project ? BBC_PROJECT_LAUNCH_BYTES : (bbc ? 512 : 256) * 1024;
+      if (mosSource?.target !== (bbc ? "bbc-model-b" : "c64-pal") || cassette || debugSource || expectedProfile || originalMedia || spectrumSource || vectrexSource || JSON.stringify(mosSource).length > launchLimit) {
+        this.invalid = `Invalid ${bbc ? "BBC" : "C64"} launch.`;
+        return;
+      }
+      this.launch = structuredClone(mosSource);
+      return;
     }
     if (firmware === "spectrum-development") {
       if (cassette || debugSource || expectedProfile || originalMedia || spectrumSource && new TextEncoder().encode(JSON.stringify(spectrumSource)).length > 512 * 1024) { this.invalid = "Invalid Spectrum development launch."; return; }
@@ -53,7 +60,7 @@ export class MonitorWorker {
   private originalProfile?: OriginalRuntimeProfile;
   private originalMedia?: OriginalRuntimeMedia;
   private identityConfirmed = false;
-  private launch?: VectrexSourceLaunch | C64SourceLaunch | { schemaVersion: 1; backend: "original-development"; target: "dragon32"; cassette: { bytes: number[]; sha256: string; buildId: null } | null } | SpectrumSourceLaunch | {schemaVersion:1;kind:"boot";target:SpectrumMachine};
+  private launch?: VectrexSourceLaunch | C64SourceLaunch | BbcSourceLaunch | { schemaVersion: 1; backend: "original-development"; target: "dragon32"; cassette: { bytes: number[]; sha256: string; buildId: null } | null } | SpectrumSourceLaunch | {schemaVersion:1;kind:"boot";target:SpectrumMachine};
   private cassette?: Uint8Array;
   private debugSource?: OriginalRuntimeSource | OriginalRuntimeAssembly;
   private invalid?: string;
@@ -169,6 +176,61 @@ export function C64Monitor({source,onStop,onRuntime}:C64MonitorProps) {
   useEffect(()=>runtime.retain(),[runtime]);
   useEffect(()=>{onRuntime?.(()=>runtime.dispose());return()=>onRuntime?.();},[runtime,onRuntime]);
   return <MonitorConsole machine="c64-pal" sessionId={runtime.sessionId} transport={runtime.request} onStop={()=>{runtime.dispose();onStop();}}/>;
+}
+
+export function BbcMonitor({ source, onStop, onRuntime, onDebugger, onInspection }: BbcMonitorProps) {
+  const runtime = useMemo(() => new MonitorWorker("bbc-original", undefined, undefined, undefined, undefined, undefined, undefined, "spectrum48", source), [source]);
+  const observer = useRef(onInspection);
+  observer.current = onInspection;
+  const queue = useMemo(() => ({ sequence: Promise.resolve(), pending: 0, controls: new Map<string, Promise<unknown>>(), active: false, epoch: 0 }), [runtime]);
+  const enqueue = useMemo(() => (request: () => Promise<unknown>, snapshot?: (reply: unknown) => unknown, control?: string) => {
+    if (!queue.active || (!control && queue.pending >= 4)) return Promise.reject(new Error("BBC debugger is disconnected or busy."));
+    const existing = control && queue.controls.get(control);
+    if (existing) return existing;
+    const epoch = queue.epoch;
+    if (!control) queue.pending += 1;
+    const reply = queue.sequence.then(() => {
+      if (!queue.active || queue.epoch !== epoch) throw new Error("BBC debug session changed.");
+      return request();
+    }).then(value => {
+      if (snapshot && queue.active && queue.epoch === epoch) observer.current?.(snapshot(value), runtime.sessionId, source);
+      return value;
+    }).finally(() => {
+      if (control) queue.controls.delete(control);
+      else queue.pending -= 1;
+    });
+    if (control) queue.controls.set(control, reply);
+    queue.sequence = reply.then(() => {}, () => {});
+    return reply;
+  }, [queue, runtime, source]);
+  const transport = useMemo(() => source.debug ? (command: MonitorCommand) => {
+    const { operation } = command;
+    const control = operation === "advance" || operation === "stop" || operation === "release"
+      || operation === "release-keys" || operation === "reset";
+    return enqueue(() => runtime.request(command), operation.startsWith("bbc-disc-")
+      ? undefined : reply => record(reply) ? reply.debug : undefined, control ? operation : undefined);
+  }
+    : runtime.request, [enqueue, runtime, source.debug]);
+  useLayoutEffect(() => {
+    queue.active = true;
+    const release = runtime.retain();
+    return () => { queue.active = false; queue.epoch += 1; release(); };
+  }, [queue, runtime]);
+  useEffect(() => {
+    onRuntime?.(() => { queue.active = false; runtime.dispose(); });
+    return () => onRuntime?.();
+  }, [queue, runtime, onRuntime]);
+  useEffect(() => {
+    if (!source.debug || !source.revision) return;
+    onDebugger?.({ command: (operation, stopId) => enqueue(
+      () => runtime.debug(JSON.stringify({ schemaVersion: 1, sessionId: runtime.sessionId, revision: source.revision,
+        command: operation === "pause" ? { operation } : { operation, stopId },
+      })).then(reply => typeof reply === "string" ? JSON.parse(reply) as unknown : reply),
+      reply => reply,
+    ) });
+    return () => onDebugger?.();
+  }, [source, enqueue, runtime, onDebugger]);
+  return <MonitorConsole machine="bbc-model-b" sessionId={runtime.sessionId} transport={transport} onStop={() => { queue.active = false; runtime.dispose(); onStop(); }} />;
 }
 
 export function VectrexMonitor({source,onRuntime,onStop}:VectrexMonitorProps) {

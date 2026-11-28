@@ -8,7 +8,7 @@ import { configuredSourceRelease } from './source-release.mjs';
 import { originalMonitorPath, verifyOriginalMonitor } from './original-monitor.mjs';
 import { originalBasicPath, verifyOriginalBasic } from './original-basic.mjs';
 import { originalBasicExtendedPath, originalBasicExtendedFiles, originalBasicExtendedSources, verifyOriginalBasicExtended } from './original-basic-extended.mjs';
-import { browserSharedFiles, browserSharedExport, excludedBrowserSource } from './source-workbench.mjs';
+import { browserSharedFiles, browserSharedExport, excludedBrowserSource, originalBbcFiles, originalBbcImage } from './source-workbench.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 verifyOriginalMonitor(root);
@@ -19,6 +19,8 @@ const basicSourceNotice = basicReceipt.status === 'qualified'
   ? 'Verified original Apache-2.0 monitor and qualified expanded 32 KiB original Dragon 32 BASIC firmware/source are supplied under ADRs 0056/0057. Built-in Dragon 32 is the default for BASIC and RAM machine code, including browser assembly source builds. Website cartridges are unsupported; use the desktop edition with XRoar and your own supported firmware. The retained 16 KiB development image has its own identity.'
   : 'Verified original Apache-2.0 monitor firmware and unqualified original BASIC development source/images are supplied under ADRs 0056/0057. The expanded image has not been qualified for normal Run or Debug; add your own supported historical firmware to play BASIC programmes.';
 execFileSync('python3', ['scripts/test_c64_original_build.py'], {cwd:root,stdio:'pipe',timeout:30_000});
+const bbcReceipt = JSON.parse(execFileSync('python3', ['scripts/build-bbc-original.py', '--verify', '--json'],
+  { cwd: root, encoding: 'utf8', stdio: 'pipe', timeout: 30_000 }));
 const output = join(root, 'apps/eightbit-studio-web/ui/public/generated');
 const cache = join(root, '.cache/xroar-web');
 const release = configuredSourceRelease();
@@ -36,8 +38,8 @@ function copyTree(from, to) {
   if (stat.isDirectory()) {
     mkdirSync(to, { recursive: true });
     for (const name of readdirSync(from).sort()) if (!excluded.has(name) && !name.endsWith('.tsbuildinfo')) {
-      const originalMonitor = [originalMonitorPath, originalBasicPath, originalBasicExtendedPath, "families/dragon/firmware/basic64/native.rom", "families/dragon/firmware/basic64/compatibility.rom", "families/commodore/firmware/original/runtime.c64rom"].includes(relative(root, join(from, name)).replaceAll('\\', '/'));
-      if ((name.startsWith('.env') || name.startsWith('.dev.vars')) || (/\.(rom|c64rom|cas|wav|bin|key|p12|pfx)$/i.test(name) && !originalMonitor)) throw new Error('Unexpected private/binary input in first-party source');
+      const originalFirmware = [originalMonitorPath, originalBasicPath, originalBasicExtendedPath, "families/dragon/firmware/basic64/native.rom", "families/dragon/firmware/basic64/compatibility.rom", "families/commodore/firmware/original/runtime.c64rom", originalBbcImage].includes(relative(root, join(from, name)).replaceAll('\\', '/'));
+      if ((name.startsWith('.env') || name.startsWith('.dev.vars')) || (/\.(rom|c64rom|bbcrom|cas|wav|bin|key|p12|pfx)$/i.test(name) && !originalFirmware)) throw new Error('Unexpected private/binary input in first-party source');
       copyTree(join(from, name), join(to, name));
     }
   } else if (stat.isFile()) { mkdirSync(dirname(to), { recursive: true }); cpSync(from, to); }
@@ -52,6 +54,7 @@ paths.push('families/zx81/firmware/original', 'docs/adr/0061-original-zx80-zx81-
 paths.push('docs/adr/0059-original-spectrum128-plus2.md', 'docs/spectrum128-original-specification.md', 'families/spectrum/firmware/original', 'docs/adr/0058-original-spectrum48-toolchain.md', 'docs/spectrum48-original-specification.md', 'docs/evidence/spectrum48-development-acceptance-20261019.json');
 // Retained portable Rust tests embed these first-party Help documents.
 paths.push('families/commodore/firmware/original', 'scripts/build-c64-original.py', 'scripts/test_c64_original_build.py', 'scripts/generate-c64-numeric-fixtures.py', 'scripts/test_c64_numeric_fixtures.py', 'docs/adr/0062-c64-reference-qualification-and-original-runtime-plan.md', 'docs/c64-original-specification.md');
+paths.push(...originalBbcFiles(bbcReceipt), 'scripts/build-bbc-original.py', 'docs/adr/0064-original-bbc-model-b-runtime.md', 'docs/adr/0065-bbc-model-b-language-media-and-display.md', 'docs/adr/0066-bbc-source-assembly-and-debugging.md', 'docs/bbc-original-specification.md');
 paths.push('families/commodore/help/GUIDE.html', 'families/acorn/help/GUIDE.html', 'families/spectrum/help/GUIDE.html', 'cpu/z80/help/GUIDE.html', 'cpu/z80/firmware/original');
 function inventory(directory, base = directory, files = {}) {
   for (const name of readdirSync(directory).sort()) {
@@ -64,6 +67,8 @@ function inventory(directory, base = directory, files = {}) {
 }
 try {
   for (const path of paths) copyTree(join(root, path), join(source, path));
+  execFileSync('python3', ['scripts/build-bbc-original.py', '--verify'],
+    { cwd: source, stdio: 'pipe', timeout: 30_000 });
   const inputs = inventory(source);
   // The published workspace contains the portable graph. Native adapters and their
   // optional dependencies are excluded, while the original manifest hashes remain
@@ -132,8 +137,8 @@ try {
   const gpl = execFileSync('tar', ['-xOf', archive, 'xroar-1.12.1/COPYING.GPL']);
   writeFileSync(join(source, 'COPYING'), gpl);
   writeFileSync(join(source, 'NOTICE.txt'), notice);
-  writeFileSync(join(source, 'README.md'), `# Eightbit Studio · Browser edition\n\nBuild, edit and play BASIC programmes for Dragon 32, Commodore 64 PAL, BBC Micro Model B, ZX Spectrum and ZX81 in your browser.\n\n[Open Studio](https://eightbitstudio.com/studio/) · [Matching source release](${release.url}) · [Build guide](docs/browser-edition.md)\n\n## Source and downloads\n\nThis repository contains the browser edition and its required shared source. The matching release supplies complete browser-source.tar.gz and mame0289.tar.gz archives, build-receipt.json and SHA256SUMS. Download the MAME archive into .cache/mame-web/ before building Sinclair or BBC emulation. The browser archive also contains pinned XRoar/chips/SDL sources, JavaScript package sources and vendored Rust dependencies. ${basicSourceNotice}\n\nSee docs/browser-edition.md for exact tool versions, build commands, verification and local preview instructions. SOURCE-MANIFEST.json identifies this source snapshot. Each deployed version links to its corresponding tagged release.\n\n## Licences\n\nThe browser application is **GPL-3.0-or-later**; see [COPYING](COPYING). Reused Eightbit Studio libraries/components retain [Apache-2.0](LICENSE). Third-party attribution and licence texts remain in [NOTICE.txt](NOTICE.txt), vendor/ and third-party/. MAME retains its original GPL/BSD notices in its separate archive.\n\nThis is a curated browser workspace. Its Git history starts with the public source snapshot. Desktop hosts, third-party firmware, credentials and user projects are excluded.\n`);
-  writeFileSync(join(source, 'AGENTS.md'), '# Eightbit Studio browser source\n\nFollow docs/browser-edition.md and ADRs 0052/0053/0055/0056/0057/0058/0059/0062/0063. Preserve the reduced browser workspace and existing shared workbench. Retain GPL, Apache and third-party notices. Only verified original Dragon 32/64, Spectrum 48K/128K/original +2 and source-bound original C64 and Vectrex development firmware is permitted. Development firmware status does not establish compatibility. Never add third-party firmware, private user projects, credentials or desktop hosts. Keep dependencies pinned and test changes at their owning layer. Publish a new tagged source release before deploying matching runtime changes; publishing requires explicit authorisation.\n');
+  writeFileSync(join(source, 'README.md'), `# Eightbit Studio · Browser edition\n\nBuild, edit and play BASIC programmes for Dragon 32, Commodore 64 PAL, BBC Micro Model B, ZX Spectrum and ZX81 in your browser.\n\n[Open Studio](https://eightbitstudio.com/studio/) · [Matching source release](${release.url}) · [Build guide](docs/browser-edition.md)\n\n## Source and downloads\n\nThis repository contains the browser edition and its required shared source. The matching release supplies complete browser-source.tar.gz and mame0289.tar.gz archives, build-receipt.json and SHA256SUMS. Download the MAME archive into .cache/mame-web/ before building Sinclair or BBC emulation. The browser archive also contains pinned XRoar/chips/SDL sources, JavaScript package sources and vendored Rust dependencies. ${basicSourceNotice} The source-built original BBC Model B development firmware and its exact receipt are included under ADR 0064.\n\nSee docs/browser-edition.md for exact tool versions, build commands, verification and local preview instructions. SOURCE-MANIFEST.json identifies this source snapshot. Each deployed version links to its corresponding tagged release.\n\n## Licences\n\nThe browser application is **GPL-3.0-or-later**; see [COPYING](COPYING). Reused Eightbit Studio libraries/components retain [Apache-2.0](LICENSE). Third-party attribution and licence texts remain in [NOTICE.txt](NOTICE.txt), vendor/ and third-party/. MAME retains its original GPL/BSD notices in its separate archive.\n\nThis is a curated browser workspace. Its Git history starts with the public source snapshot. Desktop hosts, third-party firmware, credentials and user projects are excluded.\n`);
+  writeFileSync(join(source, 'AGENTS.md'), '# Eightbit Studio browser source\n\nFollow docs/browser-edition.md and ADRs 0052/0053/0055/0056/0057/0058/0059/0062/0063/0064. Preserve the reduced browser workspace and existing shared workbench. Retain GPL, Apache and third-party notices. Only verified original Dragon 32/64, Spectrum 48K/128K/original +2 and source-bound original C64, Vectrex and BBC Model B development firmware is permitted. Development firmware status does not establish compatibility. Never add third-party firmware, private user projects, credentials or desktop hosts. Keep dependencies pinned and test changes at their owning layer. Publish a new tagged source release before deploying matching runtime changes; publishing requires explicit authorisation.\n');
   writeFileSync(join(source, '.gitignore'), 'node_modules/\ntarget/\ndist/\n*.tsbuildinfo\n.DS_Store\n/apps/eightbit-studio-web/ui/public/generated/\n/.cache/browser-tools/\n/.cache/xroar-web/github-release/\n/.cache/xroar-web/source-*/\n/.cache/xroar-web/browser-source.tar.gz\n/apps/eightbit-studio-web/github-worker/.dev.vars*\n/apps/eightbit-studio-web/github-worker/.wrangler/\n');
   const manifest = inventory(source);
   const sourceManifest = `${JSON.stringify({ schemaVersion: 1, files: manifest }, null, 2)}\n`;

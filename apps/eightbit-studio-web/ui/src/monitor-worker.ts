@@ -24,15 +24,26 @@ const load: MonitorLoader = async (sessionId, firmware, launch, debugSource, ori
     const {command} = runtime;
     return {command: request => command.call(runtime,request),debugState:()=>null,debugCommand:()=>{throw new Error("Vectrex debugging is unavailable");}};
   }
-  if (firmware === "c64-original") {
-    const constructor = module.C64OriginalRuntime;
-    if (typeof constructor !== "function" || !record(launch)) throw new Error("Original C64 core is unavailable");
+  if (firmware === "c64-original" || firmware === "bbc-original") {
+    const bbc = firmware === "bbc-original";
+    const label = bbc ? "BBC" : "C64";
+    const constructor = bbc ? module.BbcOriginalRuntime : module.C64OriginalRuntime;
+    if (typeof constructor !== "function" || !record(launch)) throw new Error(`Original ${label} core is unavailable`);
     const factory: unknown = Reflect.get(constructor, "fromSource");
-    if (typeof factory !== "function") throw new Error("Original C64 source factory is unavailable");
+    if (typeof factory !== "function") throw new Error(`Original ${label} source factory is unavailable`);
     const instance: unknown = factory.call(constructor, sessionId, JSON.stringify(launch));
-    if (!record(instance) || typeof instance.command !== "function") throw new Error("Original C64 core is unavailable");
-    const {command} = instance;
-    return {command: request => command.call(instance, request), debugState: () => null, debugCommand: () => {throw new Error("C64 debugging is unavailable");}};
+    if (!record(instance) || typeof instance.command !== "function") throw new Error(`Original ${label} core is unavailable`);
+    const { command, mediaCommand, debugCommand } = instance;
+    if (bbc && launch.debug !== undefined && typeof debugCommand !== "function") throw new Error("Original BBC debugger is unavailable");
+    return {
+      command: request => command.call(instance, request),
+      ...(bbc && typeof mediaCommand === "function" ? { mediaCommand: (request: string) => mediaCommand.call(instance, request) } : {}),
+      debugState: () => null,
+      debugCommand: (request: string) => {
+        if (!bbc || launch.debug === undefined || typeof debugCommand !== "function") throw new Error(`${label} debugging is unavailable`);
+        return debugCommand.call(instance, request);
+      },
+    };
   }
   if (firmware === "spectrum-development") {
     const constructor = module.SpectrumDevelopmentRuntime;

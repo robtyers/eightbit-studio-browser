@@ -29,6 +29,10 @@ export interface MachineDebugPanelProps {
   addressBreakpoints?: boolean;
   byteRegisters: readonly string[];
   sourceInput?: ReactNode;
+  breakpointRequired?: boolean;
+  breakpointHint?: string;
+  breakpointLabel?: string;
+  memoryUnavailable?: string;
   showDisassembly?: boolean;
   busy: boolean;
   active?: boolean;
@@ -62,6 +66,10 @@ export function MachineDebugPanel({
   addressBreakpoints = true,
   byteRegisters,
   sourceInput,
+  breakpointRequired = true,
+  breakpointHint = "Choose an emitting source line or linked address.",
+  breakpointLabel,
+  memoryUnavailable,
   showDisassembly = true,
   breakpoint,
   addressBreakpoint,
@@ -102,7 +110,7 @@ export function MachineDebugPanel({
             ? `Breakpoint ${breakpoint.sourceUri}:${breakpoint.sourceLine}`
             : addressBreakpoint !== null
               ? `Address breakpoint ${hex(addressBreakpoint, 4)}`
-              : "Choose an emitting source line or linked address."}
+              : breakpointHint}
         </span>
         {sourceInput}
         {addressBreakpoints && <label>
@@ -123,12 +131,12 @@ export function MachineDebugPanel({
           {assembler ? ` · ${assembler}` : ` · ${assemblerMissing}`}
         </span>
         {status?.breakpointVerified && (
-          <em>● Verified breakpoint at {hex(status.breakpointAddress, 4)}</em>
+          <em>● {breakpointLabel ?? `Verified breakpoint at ${hex(status.breakpointAddress, 4)}`}</em>
         )}
         <div className="debug-actions">
           {onConfigureRuntime && <button type="button" onClick={onConfigureRuntime} disabled={busy || active}>Emulator Setup…</button>}
           {onConfigureAssembler && <button type="button" onClick={onConfigureAssembler} disabled={busy || active}>Assembler Setup…</button>}
-          <button type="button" className="debug-control" onClick={onStart} disabled={busy || active || !runtime || !assembler || (!breakpoint && addressBreakpoint === null)}><PlayIcon /> Debug</button>
+          <button type="button" className="debug-control" onClick={onStart} disabled={busy || active || !runtime || !assembler || (breakpointRequired && !breakpoint && addressBreakpoint === null)}><PlayIcon /> Debug</button>
           <button type="button" onClick={onStep} disabled={busy || !stopped}>Step</button>
           <button type="button" onClick={onContinue} disabled={busy || !stopped}>Continue</button>
           <button type="button" onClick={onPause} disabled={busy || !running || pauseRequested}>Pause</button>
@@ -148,7 +156,7 @@ export function MachineDebugPanel({
         <h3>Memory {status?.memory ? <small>{hex(status.memory.startAddress, 4)}</small> : null}</h3>
         {stopped && status.memory ? (
           <pre>{formatMemory(status.memory.startAddress, status.memory.bytes)}</pre>
-        ) : <p>Memory is available only at a verified stop.</p>}
+        ) : <p>{stopped && memoryUnavailable ? memoryUnavailable : "Memory is available only at a verified stop."}</p>}
       </section>
       {showDisassembly && <section tabIndex={-1} className="debug-inspector machine-disassembly" aria-label={`${cpuLabel} Disassembly`}>
         <h3>Disassembly</h3>

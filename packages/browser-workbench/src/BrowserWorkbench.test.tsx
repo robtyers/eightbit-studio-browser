@@ -8,6 +8,7 @@ import { BrowserWorkbench, type EmulatorProps } from "./BrowserWorkbench";
 import type { BrowserEngine, BrowserRequest, BrowserMachine } from "./contracts";
 import { recentProjects } from "./projects";
 import SAMPLE_SOURCE from "./guess-the-number.bas?raw";
+import sourceRelease from "./source-release.json";
 import cpuMark from "../../workbench/branding/cpu.svg";
 
 const BUILD = { schemaVersion: 1, ok: true, result: { summary: { tokenBytes: 22, cassetteSha256: "b".repeat(64) }, cassette: [1, 2, 3], roundTripVerified: true } };
@@ -17,7 +18,7 @@ const C64: BrowserMachine = { id: "c64-pal", label: "Commodore 64 (PAL)", cpu: "
 const SPECTRUM: BrowserMachine = { id: "spectrum48", label: "ZX Spectrum 48K (UK)", cpu: "Z80", extension: "tap", manifest: "spectrum.toml", runtime: "mame-z80", romSize: 16384, romNames: ["spectrum.rom"], sample: '10 PRINT "SPECTRUM"\n20 STOP\n' };
 const ZX81: BrowserMachine = { id: "zx81-1k", label: "ZX81 (1K)", cpu: "Z80", extension: "p", manifest: "zx81.toml", runtime: "mame-z80", romSize: 8192, romNames: ["zx81.rom"], sample: '10 PRINT "ZX81"\n20 STOP\n' };
 const BBC: BrowserMachine = { id: "bbc-model-b", label: "BBC Micro Model B (32 KB)", cpu: "6502", extension: "ssd", manifest: "bbc.toml", runtime: "mame-bbc", romSize: 66496, romNames: ["os12.rom", "basic2.rom", "dnfs120.rom", "cm62024.bin", "saa5050"], sample: '10 MODE 7\n20 PRINT "BBC"\n30 END\n' };
-function mount(handler: BrowserEngine["request"], machines: BrowserMachine[] = [DRAGON], Monitor?: Parameters<typeof BrowserWorkbench>[0]["Monitor"], DevelopmentDebugger?: DevelopmentDebugger, original: Pick<Parameters<typeof BrowserWorkbench>[0], "OriginalRuntime" | "originalProfile" | "originalProfiles" | "SpectrumMonitor" | "C64Monitor" | "VectrexMonitor"> = {}, wrapper?: ComponentType<{ children: ReactNode }>) {
+function mount(handler: BrowserEngine["request"], machines: BrowserMachine[] = [DRAGON], Monitor?: Parameters<typeof BrowserWorkbench>[0]["Monitor"], DevelopmentDebugger?: DevelopmentDebugger, original: Pick<Parameters<typeof BrowserWorkbench>[0], "OriginalRuntime" | "originalProfile" | "originalProfiles" | "SpectrumMonitor" | "C64Monitor" | "BbcMonitor" | "VectrexMonitor"> = {}, wrapper?: ComponentType<{ children: ReactNode }>) {
   return render(<BrowserWorkbench machines={machines} engine={{ request: (request, bytes, signal) => request.operation === "presentation" ? Promise.resolve({ schemaVersion: 1, ok: true, result: { highlights: [] } }) : request.operation === "create-project" ? Promise.resolve({ schemaVersion: 1, ok: true, result: { entryPath: request.kind === "basic" ? "src/main.bas" : "src/recovered.asm", project: { schemaVersion: request.target === "dragon32" ? 1 : 2, ...(request.target !== "dragon32" ? { target: request.target, supportFiles: {} } : {}), name: request.name, kind: request.kind, source: request.source, manifest: request.kind === "basic" ? "test-manifest" : null } } }) : request.operation === "import-project" ? Promise.resolve({ schemaVersion: 1, ok: true, result: { entryPath: "src/main.bas", project: JSON.parse(new TextDecoder().decode(bytes)) } }) : handler(request, bytes, signal) }} Emulator={Emulator} Monitor={Monitor} DevelopmentDebugger={DevelopmentDebugger} {...original} assetBase="/studio/" />, { wrapper });
 }
 async function begin(blank = false) { fireEvent.click(screen.getByRole("button", { name: "Create new project" })); if (blank) fireEvent.change(screen.getByLabelText("Start with"), { target: { value: "blank" } }); fireEvent.click(screen.getByRole("button", { name: "Create project" })); await screen.findByRole("textbox", { name: "Dragon 32 BASIC source" }); }
@@ -32,6 +33,110 @@ function file(size: number, name: string, text?: string) {
 async function check() { fireEvent.click(screen.getByRole("button", { name: "Check & build" })); await screen.findByText(/^Game file ready\. Code/); }
 beforeEach(() => localStorage.clear());
 afterEach(() => vi.restoreAllMocks());
+
+it("offers explicit original BBC Play with the checked source and SSD", async () => {
+  const started = vi.fn();
+  const released = vi.fn();
+  const BbcMonitor: NonNullable<Parameters<typeof BrowserWorkbench>[0]["BbcMonitor"]> = ({ source, onStop, onRuntime }) => {
+    useEffect(() => { started(source); onRuntime?.(released); return () => onRuntime?.(); }, [source, onRuntime]);
+    return <button onClick={onStop}>Stop original BBC</button>;
+  };
+  const request = vi.fn(async () => ({
+    ...BUILD, result: { ...BUILD.result, summary: { ...BUILD.result.summary, sourceSha256: "a".repeat(64) } },
+  }));
+  mount(request, [DRAGON, BBC], undefined, undefined, { BbcMonitor });
+  fireEvent.click(screen.getByRole("button", { name: "Create new project" }));
+  fireEvent.change(screen.getByLabelText("Computer"), { target: { value: BBC.id } });
+  fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+  const editor = await screen.findByRole("textbox", { name: `${BBC.label} BASIC source` });
+  await check();
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  expect(await screen.findByRole("dialog", { name: `Set up your virtual ${BBC.label}` })).toBeVisible();
+  expect(started).not.toHaveBeenCalled();
+  closeMenu();
+
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Workbench views" })).getByRole("button", { name: "Computer setup" }));
+  const setup = screen.getByRole("complementary", { name: "Computer setup" });
+  const backend = within(setup).getByLabelText("Project emulator");
+  expect(backend).toHaveValue("mame");
+  fireEvent.change(backend, { target: { value: "original" } });
+  fireEvent.click(screen.getByRole("button", { name: "Play" }));
+  expect(await screen.findByRole("button", { name: "Stop original BBC" })).toBeVisible();
+  expect(started).toHaveBeenCalledWith({ schemaVersion: 1, target: BBC.id, source: BBC.sample, sourceSha256: "a".repeat(64), ssdSha256: "b".repeat(64) });
+  fireEvent.click(screen.getByRole("button", { name: "Stop original BBC" }));
+  expect(released).toHaveBeenCalledOnce();
+
+  fireEvent.change(editor, { target: { value: '10 PRINT "EDITED"\n' } });
+  expect(screen.getByRole("button", { name: "Play" })).toBeDisabled();
+  expect(started).toHaveBeenCalledOnce();
+});
+
+it.each(["assembly", "basic"] as const)("uses the shared BBC debugger for a checked %s project", async kind => {
+  const machine = { ...BBC, assemblySample: ".org $1900\nLDA #42\nRTS\n" };
+  const started = vi.fn();
+  const dispose = vi.fn();
+  const control = vi.fn();
+  const buildId = "c".repeat(64);
+  const BbcMonitor: NonNullable<Parameters<typeof BrowserWorkbench>[0]["BbcMonitor"]> = ({ source, onRuntime, onDebugger, onInspection }) => {
+    useEffect(() => {
+      started(source);
+      onRuntime?.(dispose);
+      let stopId = 1;
+      function emit(stopped: boolean, verified = false) {
+        onInspection?.({
+          schemaVersion: 1, sessionId: 7, revision: source.revision, kind,
+          state: stopped ? "stopped" : "running", message: "Original BBC debugger",
+          stopId, valuesValid: stopped, breakpointVerified: verified, breakpointAddress: 0x1900,
+          sourceLine: stopped ? (verified ? 2 : 3) : null,
+          basicLine: stopped && kind === "basic" ? (verified ? 20 : 30) : null,
+          registers: stopped ? { a: 42, x: 0, y: 0, p: 0, sp: 255, pc: 0x1900 } : null,
+          memory: stopped ? { startAddress: 0x1900, bytes: [0xa9, 42] } : null, cycles: 128000,
+        }, 7, source);
+      }
+      onDebugger?.({ command: async (operation, id) => {
+        control(operation, id);
+        stopId++;
+        emit(operation !== "continue");
+      } });
+      emit(true, true);
+      return () => { onDebugger?.(); onRuntime?.(); };
+    }, [source, onRuntime, onDebugger, onInspection]);
+    return <p>Original BBC game window</p>;
+  };
+  const build = vi.fn(async () => ({
+    ...BUILD, result: { ...BUILD.result,
+      summary: { ...BUILD.result.summary, sourceSha256: "a".repeat(64) },
+      ...(kind === "basic" ? { projectRevision: buildId } : { assembly: { buildId, loadAddress: 0x1900, entryAddress: 0x1900 } }),
+    },
+  }));
+  mount(build, [DRAGON, machine], undefined, undefined, { BbcMonitor });
+  fireEvent.click(screen.getByRole("button", { name: "Create new project" }));
+  fireEvent.change(screen.getByLabelText("Computer"), { target: { value: machine.id } });
+  if (kind === "assembly") fireEvent.change(screen.getByLabelText("Start with"), { target: { value: "assembly" } });
+  fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+  const editor = await screen.findByRole("textbox", { name: kind === "assembly" ? "6502 assembly source" : `${BBC.label} BASIC source` });
+  await check();
+  fireEvent.click(within(screen.getByRole("navigation", { name: "Workbench views" })).getByRole("button", { name: "Computer setup" }));
+  const backend = within(screen.getByRole("complementary", { name: "Computer setup" })).getByLabelText("Project emulator");
+  expect(backend).toHaveValue("mame");
+  fireEvent.change(backend, { target: { value: "original" } });
+  fireEvent.click(screen.getByRole("tab", { name: "Debug" }));
+  if (kind === "basic") fireEvent.change(screen.getByLabelText("BBC source breakpoint row"), { target: { value: "2" } });
+  fireEvent.click(screen.getAllByRole("button", { name: "Debug" })[0]!);
+  await screen.findByText(kind === "assembly" ? "● Verified breakpoint at $1900" : "● Verified breakpoint at BASIC line 20");
+  expect(started).toHaveBeenCalledWith(expect.objectContaining({
+    target: "bbc-model-b", revision: buildId, project: expect.objectContaining({ kind }),
+    debug: kind === "basic" ? { kind: "source", sourceLine: 2 } : { kind: "default" },
+  }));
+  fireEvent.click(screen.getByRole("button", { name: "Step" }));
+  await waitFor(() => expect(control).toHaveBeenCalledWith("step", 1));
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Pause" })).toBeEnabled());
+  expect(screen.getByText("Registers are available only at a verified stop.")).toBeVisible();
+  fireEvent.change(editor, { target: { value: editor.getAttribute("value") === "edited" ? "10 END" : "edited" } });
+  expect(dispose).toHaveBeenCalledOnce();
+  expect(screen.queryByLabelText("BBC source breakpoint row")).not.toBeInTheDocument();
+});
 it.each((["spectrum48","spectrum128","spectrum-plus2"] as const).flatMap(id=>(["basic","assembly"] as const).map(kind=>({id,kind}))))("uses normal Play for a fresh built-in $id $kind build without ROM setup", async ({id,kind}) => {
   const assemblySample = "ORG 24576\nLD A,42\nLD ($C000),A\nRET\n";
   const machine: BrowserMachine = {...SPECTRUM, id, label:id, defaultRuntime:"original", assemblySample};
@@ -160,7 +265,7 @@ it.each([DRAGON, C64, BBC, SPECTRUM, ZX81])("explains ROM setup and keeps source
   expect(within(rom).getByRole("button", { name: "Remove ROM" })).toBeDisabled();
   const source = within(setup).getByRole("region", { name: "Open-source software" });
   expect(within(source).getAllByRole("link")).toHaveLength(1);
-  expect(within(source).getByRole("link", { name: "Source code on GitHub" })).toHaveAttribute("href", "https://github.com/robtyers/eightbit-studio-browser/releases/tag/browser-0.5.3-20261115.1");
+  expect(within(source).getByRole("link", { name: "Source code on GitHub" })).toHaveAttribute("href", `https://github.com/robtyers/eightbit-studio-browser/releases/tag/${sourceRelease.tag}`);
   expect(request).not.toHaveBeenCalled();
 });
 

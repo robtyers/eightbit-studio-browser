@@ -1,4 +1,4 @@
-//! Application composition of portable family-owned BASIC profiles.
+//! Application composition of portable family-owned source profiles.
 use eightbit_source::{Engine, Family, Profile};
 use serde_json::{Value, json};
 static COMMODORE: &[&Family] = &[&eightbit_commodore_core::FAMILY];
@@ -40,6 +40,9 @@ pub fn profile(target: &str) -> Result<&'static Profile, String> {
     engine
         .profile(engine.families[0].definition.id, target)
         .map_err(|e| e.to_string())
+}
+pub(crate) fn portable_assembly(target: &str) -> bool {
+    profile(target).is_ok_and(|profile| profile.original_assembler.is_some())
 }
 pub fn catalog() -> Value {
     let mut machines = vec![
@@ -129,21 +132,22 @@ pub fn build_original_assembly(project: &crate::project::Snapshot) -> Result<Val
         );
     }
 
-    if eightbit_spectrum_core::original_target(&project.target).is_none()
-        || project.kind != crate::project::Kind::Assembly
-    {
+    if project.kind != crate::project::Kind::Assembly {
         return Err("DSW1020: unsupported original assembly target".into());
     }
-    let revision = eightbit_source::digest(
-        &serde_json::to_vec(project).map_err(|_| "DSW1020: cannot identify project")?,
-    );
-    let built = eightbit_spectrum_core::assemble_original(
-        profile(&project.target)?.target,
-        &project.source,
-        &path,
-        &revision,
-    )
-    .map_err(|e| e.to_string())?;
+    let profile = profile(&project.target)?;
+    let assemble = profile
+        .original_assembler
+        .ok_or("DSW1020: unsupported original assembly target")?;
+    let revision = crate::project::revision(project)?;
+    let built =
+        assemble(profile.target, &project.source, &path, &revision).map_err(|e| e.to_string())?;
+    if profile.target.family == "acorn"
+        && eightbit_acorn_core::dfs::package(&built.code, true).map_err(|e| e.to_string())?
+            != built.media
+    {
+        return Err("DSW1022: assembled BBC disc does not match its programme".into());
+    }
     Ok(
         json!({"cassette":built.media,"summary":{"tokenBytes":built.media.len(),"cassetteSha256":eightbit_source::digest(&built.media),"sourceSha256":eightbit_source::digest(project.source.as_bytes())},"assembly":{"buildId":revision,"loadAddress":built.map.origin,"entryAddress":built.map.origin},"sourceMap":built.map,"toolVersion":built.tool_version,"roundTripVerified":true}),
     )

@@ -147,7 +147,7 @@ scaffolds prevent the defaults drifting between editions.
 | --- | --- | --- | --- |
 | Dragon 32 | dragon.toml (schema 1–3 import, schema 3 creation) | BASIC/machine CAS and loading-audio WAV export; CAS/WAV recovery | Bundled original 32 KiB; optional XRoar uses exact third-party 16 KiB firmware |
 | C64 PAL | c64.toml (schema 1) | PRG at $0801 | BASIC/KERNAL/character ROMs, 20 KiB, existing desktop CRC revisions |
-| BBC Model B 32K | bbc.toml (schema 1) | 200 KiB DFS SSD; canonical BASIC subset recovery | OS1.2/BASIC II/DNFS120/speech/characters, 66,496 bytes, existing desktop CRC revisions |
+| BBC Model B 32K | bbc.toml (schema 1) | 200 KiB DFS SSD; canonical BASIC subset recovery | Explicit Original BBC development firmware. Default MAME uses OS1.2/BASIC II/DNFS120/speech/characters, 66,496 bytes, existing desktop CRC revisions |
 | Spectrum 16K/48K UK | spectrum.toml (schema 1) | BASIC TAP | 16 KiB, exact model SHA-256 |
 | Spectrum 128K UK/+2 UK | spectrum.toml (schema 1) | BASIC TAP | Two ordered 16 KiB ROMs, exact combined model SHA-256 |
 | ZX81 1K/16K | zx81.toml (schema 1) | BASIC P | 8 KiB second revision, exact SHA-256 |
@@ -158,6 +158,23 @@ viewable in Explorer and preserved; edit them in the desktop edition. The shared
 The sidebar initially closes below 701 px and Explorer reopens it. The native
 editor retains conservative, cancellable Rust-supplied colouring. Assembly,
 non-ASCII and sources above 64 KiB use plain text; source is limited to 1 MiB.
+
+For BBC BASIC or 6502 assembly, choose **Computer setup → Project emulator → Original BBC
+(development)**, then **Check & build** and **Play**. The browser worker
+rebuilds source and checks the SSD fingerprint before mounting a read-only
+disc on the original board. The shared screen provides command input, physical
+keys and Escape. Reset repeats the current disc boot. Stop releases the worker;
+another Play launches the checked build in a fresh session.
+
+After a successful build, use **Debug** to stop on an emitted 6502 instruction
+or a numbered BASIC source row. Step advances one CPU boundary in assembly
+and one dispatched line in BASIC. Continue and Pause operate on the same
+owned guest. The debugger uses the checked build SSD read-only.
+
+Use **Enable BBC audio** to hear supported `SOUND` tones. The original screen
+supports MODE 4 bitmap graphics and MODE 7. Open **DFS disc** to read a catalogue,
+extract a file or enable a writable copy for a guest `SAVE`. Read the catalogue
+after saving, then download the working SSD before stopping the guest.
 
 For Dragon 32, **Save work → Save cassette loading audio** renders the current
 checked BASIC or assembly build as `game.wav`. Play the uncompressed file through
@@ -308,9 +325,9 @@ BBC uses OS 1.2, BASIC II, 32K and Acorn 8271/DNFS120. Select `os12.rom`,
 combined bytes in that order. Speech data is required even with speech disabled.
 The MAME WASM download is gzip-compressed and requires browser streaming
 `DecompressionStream("gzip")` when the host has not already applied gzip content encoding; an unavailable runtime produces a visible failure.
-BBC plays only generated single-sided DFS BASIC SSDs; recovery rejects arbitrary
-disc contents and assembly. These adapters add no general disc, cartridge,
-snapshot, debugger or assembly support. Decompressed WASM is limited to 64 MiB
+BBC playback uses the generated single-sided DFS SSD. Recovery accepts the
+canonical Studio BASIC SSD subset. The restricted MAME adapter has no source
+debugger. Decompressed WASM is limited to 64 MiB
 for BBC and 48 MiB for Sinclair; each MAME runtime has a 256 MiB memory ceiling.
 
 ROM bytes remain in volatile page/emulator memory; they never enter storage,
@@ -321,8 +338,11 @@ Successful validation returns to the Game panel; choose Play again to start.
 Closing pending setup cancels the check; no game starts automatically.
 Run is explicit; Stop, source edits, closing the Game panel, page suspension
 and unmount end its iframe session. The runtime has touch arrow/Space/Break
-controls, ASCII keyboard entry and a separate Enable sound action. Hardware
-keyboard and audio behaviour on iPad remain acceptance gates.
+controls, ASCII keyboard entry and a separate Enable sound action. For BBC
+MAME, focus the emulator screen to type ASCII text, edit with Backspace or
+Delete, and submit with Enter. Escape and the Break button discard text still
+waiting to reach the guest. Hardware keyboard and audio behaviour on iPad
+remain acceptance gates.
 
 ## Local build
 
@@ -367,8 +387,10 @@ software video, disabled HTTP/network adapters, and bounded 256 MiB memory.
 The original patch exports readiness/natural-key input and explicit sound cleanup.
 Resizable WASM buffer views are disabled for browser TextDecoder compatibility;
 the adapter starts native main explicitly, cancels downloads, and rejects late
-initialisation after Stop. Typed input has a 256-character queue, with at most one
-additional queued natural-key character inside MAME.
+initialisation after Stop. The text field and focused BBC MAME keyboard share
+a 256-character queue. The adapter submits a queued character only when
+MAME's natural keyboard queue is empty. BBC Enter joins queued text when
+needed and otherwise uses SDL's normal key route.
 The C64 adapter uses 16 MiB fixed memory and a bounded audio/key queue.
 
 ```sh
@@ -484,6 +506,20 @@ after a website rebuild, which replaces its generated asset directory.
 Then run `pnpm --dir website check:static` to verify the combined static site.
 The public runtime omits generated TypeScript declarations; source is provided
 through the dedicated corresponding-source archive.
+
+### Production release — 15 November 2026
+
+The 0.5.3 browser build is deployed at <https://eightbitstudio.com/studio/>.
+Its matching GPL corresponding source is the public, immutable
+[`browser-0.5.3-20261115.1` release](https://github.com/robtyers/eightbit-studio-browser/releases/tag/browser-0.5.3-20261115.1)
+at curated-source commit `b47dbcb99aa9bf24244c1c4543092fbf445f4126`.
+Anonymous verification checked the six source assets against their release
+hashes before website staging. The assets-only Cloudflare Worker deployment is
+`45bd664e-5d60-46f9-8215-01700948b2b2`; production `/studio/`, its
+build receipt and the 6809 WASM matched the staged files byte for byte. A
+production browser session opened an existing Dragon project, built its cassette
+and started/stopped the built-in runtime. This does not establish physical iPad
+or historical-software compatibility.
 
 ## Verification
 

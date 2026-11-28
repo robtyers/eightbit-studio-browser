@@ -1,11 +1,15 @@
-//! Acorn-owned BBC Model B BASIC II, DFS and supervised MAME contracts.
+//! Acorn-owned BBC Model B source, DFS and runtime contracts.
 #![allow(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+mod assembler;
 pub mod basic;
 pub mod dfs;
 pub mod firmware;
+pub mod model_b;
+pub mod original_session;
 #[cfg(feature = "native")]
 pub mod runtime;
+pub use assembler::assemble_original;
 use eightbit_source_core::{Family, Profile, Result, error};
 use eightbit_targets::{Capability, FamilyDefinition, ProjectTemplate, TargetDefinition};
 
@@ -32,13 +36,15 @@ pub static TARGETS: &[TargetDefinition] = &[TargetDefinition {
         ProjectTemplate {
             id: "assembly",
             name: "6502 assembly",
-            description: "A bounded ca65 programme at $1900; requires ca65 and ld65.",
+            description: "A single-file NMOS 6502 programme loaded at $1900.",
         },
     ],
     capabilities: &[
         Capability::SourceEditing,
         Capability::Build,
         Capability::Run,
+        Capability::MachineDebug,
+        Capability::BasicDebug,
         Capability::ProgramExport,
     ],
 }];
@@ -48,7 +54,7 @@ pub static DEFINITION: FamilyDefinition = FamilyDefinition {
     targets: TARGETS,
 };
 pub static PROFILES: &[Profile] = &[Profile {
-    original_assembler: None,
+    original_assembler: Some(assemble_original),
     #[cfg(feature = "native")]
     adapter: Some(&runtime::ADAPTER),
     #[cfg(not(feature = "native"))]

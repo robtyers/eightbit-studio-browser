@@ -1,6 +1,64 @@
 import { monitorWorkerHost, type MonitorCore } from "./monitorWorkerHost";
 const request = (id: number, sessionId = 7) => ({ id, firmware: "basic-development", request: { schemaVersion: 1, sessionId, command: { operation: "state" } } });
 function core(): MonitorCore { return { command: vi.fn(() => '{"state":"running"}'), debugState: vi.fn(() => '{"revision":"0"}'), debugCommand: vi.fn(() => '{"revision":"1"}') }; }
+it("requires a checked BBC source launch and keeps its worker owner fixed", async () => {
+  const runtime = core();
+  const load = vi.fn(async () => runtime);
+  const post = vi.fn();
+  const receive = monitorWorkerHost(load, post);
+  const firmware = "bbc-original";
+  const launch = { schemaVersion: 1, target: "bbc-model-b", source: "10 END", sourceSha256: "a".repeat(64), ssdSha256: "b".repeat(64) };
+  await receive({ ...request(1), firmware });
+  await receive({ ...request(2), firmware, launch: { ...launch, source: "x".repeat(512 * 1024) } });
+  await receive({ ...request(3), firmware, debugSource: launch });
+  expect(load).not.toHaveBeenCalled();
+  await receive({ ...request(4), firmware, launch });
+  expect(load).toHaveBeenCalledWith(7, firmware, launch, undefined, undefined);
+  await receive({ ...request(5, 8), firmware });
+  await receive({ ...request(6), firmware, launch });
+  expect(runtime.command).toHaveBeenCalledTimes(1);
+  expect(post.mock.calls.slice(-2).every(([value]) => typeof value.error === "string")).toBe(true);
+});
+it("routes BBC debugger commands only to the worker's checked project owner", async () => {
+  const runtime = core();
+  const load = vi.fn(async () => runtime);
+  const post = vi.fn();
+  const receive = monitorWorkerHost(load, post);
+  const launch = { schemaVersion: 1, target: "bbc-model-b", project: { kind: "assembly" }, revision: "a".repeat(64), debug: { kind: "source", sourceLine: 2 } };
+  const encoded = JSON.stringify({ schemaVersion: 1, sessionId: 7, revision: launch.revision, command: { operation: "step", stopId: 1 } });
+  await receive({ ...request(1), firmware: "bbc-original", launch });
+  await receive({ id: 2, sessionId: 8, debug: { request: encoded } });
+  expect(runtime.debugCommand).not.toHaveBeenCalled();
+  await receive({ id: 3, sessionId: 7, debug: { request: encoded } });
+  expect(runtime.debugCommand).toHaveBeenCalledExactlyOnceWith(encoded);
+  expect(post).toHaveBeenLastCalledWith({ id: 3, encoded: '{"revision":"1"}' });
+});
+it("reports actionable BBC input errors and redacts other worker details", async () => {
+  const command = vi.fn()
+    .mockImplementationOnce(() => { throw "DBBC120: BBC keyboard input requires printable ASCII"; })
+    .mockImplementationOnce(() => { throw "Unexpected private build detail"; });
+  const post = vi.fn();
+  const receive = monitorWorkerHost(async () => ({ ...core(), command }), post);
+  const firmware = "bbc-original";
+  await receive({ ...request(1), firmware, launch: { schemaVersion: 1, target: "bbc-model-b" } });
+  expect(post).toHaveBeenLastCalledWith({ id: 1, error: "DBBC120: BBC keyboard input requires printable ASCII" });
+  await receive({ ...request(2), firmware });
+  expect(post).toHaveBeenLastCalledWith({ id: 2, error: "Cannot process this monitor operation." });
+});
+it("dispatches BBC disc replies separately from video and rejects truncated images", async () => {
+  const runtime = { ...core(), mediaCommand: vi.fn(() => '{"kind":"catalogue"}') };
+  const post = vi.fn();
+  const receive = monitorWorkerHost(async () => runtime, post);
+  const firmware = "bbc-original";
+  const first = request(1);
+  await receive({ ...first, firmware, launch: { schemaVersion: 1, target: "bbc-model-b" } });
+  await receive({ ...request(2), firmware, request: { ...first.request, command: { operation: "bbc-disc-mount", bytes: [1] } } });
+  expect(runtime.mediaCommand).not.toHaveBeenCalled();
+  await receive({ ...request(3), firmware, request: { ...first.request, command: { operation: "bbc-disc-catalogue" } } });
+  expect(runtime.mediaCommand).toHaveBeenCalledOnce();
+  expect(runtime.command).toHaveBeenCalledOnce();
+  expect(post).toHaveBeenLastCalledWith({ id: 3, frame: { kind: "catalogue" } });
+});
 it("fixes the explicit C64 source owner and rejects replacement and oversized launches",async()=>{
  const runtime=core(),load=vi.fn(async()=>runtime),post=vi.fn(),receive=monitorWorkerHost(load,post);
  await receive({...request(1),firmware:"c64-original",launch:{source:"x".repeat(512*1024)}});

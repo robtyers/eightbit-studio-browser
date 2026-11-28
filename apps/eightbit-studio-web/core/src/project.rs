@@ -36,6 +36,12 @@ pub(crate) struct Snapshot {
     #[serde(default)]
     pub support_files: std::collections::BTreeMap<String, String>,
 }
+
+pub(crate) fn revision(project: &Snapshot) -> Result<String, String> {
+    serde_json::to_vec(project)
+        .map(|bytes| eightbit_source::digest(&bytes))
+        .map_err(|_| "DSW1020: cannot identify project".into())
+}
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Kind {
@@ -124,7 +130,7 @@ pub(crate) fn create_for(
         }
         project
     } else {
-        if kind != Kind::Basic && eightbit_spectrum_core::original_target(&target).is_none() {
+        if kind != Kind::Basic && !crate::machines::portable_assembly(&target) {
             return Err("DSW1012: browser assembly projects require the desktop edition".into());
         }
         let portable = slug(&name)?.to_ascii_lowercase().replace('_', "-");
@@ -309,17 +315,17 @@ fn assembly_file_paths(project: &Snapshot) -> Result<(Vec<String>, Option<String
         .map_err(|e| e.to_string())?;
         return Ok((vec![m.source], None));
     }
-    if eightbit_spectrum_core::original_target(&project.target).is_some() {
+    if crate::machines::portable_assembly(&project.target) {
         let engine = crate::machines::engine(&project.target)?;
         let manifest = project
             .manifest
             .as_deref()
             .ok_or("DSW1011: assembly manifest is missing")?;
         let (config, _) = engine
-            .parse_manifest("spectrum", manifest)
+            .parse_manifest(engine.families[0].definition.id, manifest)
             .map_err(|e| e.to_string())?;
         if config.target != project.target || config.source.rsplit('.').next() != Some("asm") {
-            return Err("DSW1012: Spectrum assembly source does not match its manifest".into());
+            return Err("DSW1012: assembly source does not match its manifest".into());
         }
         return Ok((vec![config.source], None));
     }
@@ -427,8 +433,7 @@ pub(crate) fn validate(project: &Snapshot) -> Result<String, String> {
     }
     if !is_dragon(&project.target) {
         let engine = crate::machines::engine(&project.target)?;
-        if (project.kind != Kind::Basic
-            && eightbit_spectrum_core::original_target(&project.target).is_none())
+        if (project.kind != Kind::Basic && !crate::machines::portable_assembly(&project.target))
             || project.source.len() > eightbit_source::MAX_SOURCE
         {
             return Err("DSW1012: use a supported single source up to 128 KiB".into());
@@ -436,7 +441,7 @@ pub(crate) fn validate(project: &Snapshot) -> Result<String, String> {
         let manifest = project
             .manifest
             .as_deref()
-            .ok_or("DSW1011: BASIC manifest is missing")?;
+            .ok_or("DSW1011: source manifest is missing")?;
         let (config, _) = engine
             .parse_manifest(engine.families[0].definition.id, manifest)
             .map_err(|e| e.to_string())?;
@@ -449,9 +454,7 @@ pub(crate) fn validate(project: &Snapshot) -> Result<String, String> {
                 })
             || support_path(&config.source)
         {
-            return Err(
-                "DSW1012: project target or source does not match its BASIC manifest".into(),
-            );
+            return Err("DSW1012: project target or source does not match its manifest".into());
         }
         return Ok(config.source);
     }
@@ -638,7 +641,7 @@ pub(crate) fn import(bytes: &[u8]) -> Result<Snapshot, String> {
                 .parse_manifest(engine.families[0].definition.id, manifest)
                 .map_err(|e| e.to_string())?;
             let kind = if config.source.rsplit('.').next() == Some("asm")
-                && eightbit_spectrum_core::original_target(&config.target).is_some()
+                && crate::machines::portable_assembly(&config.target)
             {
                 Kind::Assembly
             } else {

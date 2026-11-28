@@ -8,12 +8,18 @@ import type { DevelopmentHostConnection } from "@eightbitstudio/workbench/servic
 import type { OriginalDebugReply } from "@eightbitstudio/workbench/services/originalBasicDebug";
 import { originalRuntimeLabel, type OriginalRuntimeProfile } from "@eightbitstudio/workbench/services/originalRuntime";
 import type { MonitorTransport } from "@eightbitstudio/workbench/services/monitorProtocol";
-import type { C64SourceLaunch, SpectrumSourceLaunch } from "./contracts";
+import type { BbcBreakpoint, BbcSourceLaunch, C64SourceLaunch, SpectrumSourceLaunch } from "./contracts";
+import { bbcInspection, type BbcDebuggerPort, type BbcInspection } from "./bbcDebug";
 import {spectrumInspection,type SpectrumInspection,type SpectrumDebuggerPort} from "./spectrumDebug";
 export interface VectrexMonitorProps {source:VectrexSourceLaunch;onStop:()=>void;onRuntime?:(release?:()=>void)=>void}
 export interface C64MonitorProps {source: C64SourceLaunch; onStop: () => void; onRuntime?: (release?: () => void) => void}
+export interface BbcMonitorProps {
+  source: BbcSourceLaunch; onStop: () => void; onRuntime?: (release?: () => void) => void;
+  onDebugger?: (port?: BbcDebuggerPort) => void;
+  onInspection?: (snapshot: unknown, sessionId: number, launch: BbcSourceLaunch) => void;
+}
 export interface SpectrumMonitorProps {target?:SpectrumMachine;onStop:()=>void;onRuntime?:(release?:()=>void)=>void;source?:SpectrumSourceLaunch;onDebugger?:(port?:SpectrumDebuggerPort)=>void;onInspection?:(frame:unknown,sessionId:number,source?:SpectrumSourceLaunch)=>void}
-type MonitorFirmware = "monitor" | "basic-development" | "spectrum-development" | "c64-original" | "vectrex-original";
+type MonitorFirmware = "monitor" | "basic-development" | "spectrum-development" | "c64-original" | "bbc-original" | "vectrex-original";
 export type { OriginalRuntimeSource } from "./contracts";
 export type OriginalRuntime = (source: OriginalRuntimeInput, publish: (reply: OriginalHostReply) => void, released: () => void, profile: OriginalRuntimeProfile) => { owner: { sessionId: number; buildId: string; backend: "original" }; transport: MonitorTransport; connection?: Pick<OriginalHostConnection, "monitor" | "debug" | "dispose">; dispose: () => void };
 export interface DevelopmentSource { schemaVersion: 1; source: string; sourceSha256: string; cassetteSha256: string; breakpointLine: number }
@@ -41,14 +47,15 @@ export interface EmulatorProps {
   media: Uint8Array;
   onState: (state: "ready" | "failed") => void;
 }
-interface Props { originalProfiles?: Readonly<Record<string, OriginalRuntimeProfile>>; originalProfile?: OriginalRuntimeProfile | null; OriginalRuntime?: OriginalRuntime; DevelopmentDebugger?: DevelopmentDebugger; machines: BrowserMachine[]; engine: BrowserEngine; Emulator: ComponentType<EmulatorProps>; Monitor?: ComponentType<{ onStop: () => void; onRuntime?: (release?: () => void) => void; firmware?: "monitor" | "basic-development"; cassette?: Uint8Array; cassetteSha256?: string }>; SpectrumMonitor?: ComponentType<SpectrumMonitorProps>; C64Monitor?: ComponentType<C64MonitorProps>; VectrexMonitor?:ComponentType<VectrexMonitorProps>; assetBase: string; github?: GitHubClient }
+interface Props { originalProfiles?: Readonly<Record<string, OriginalRuntimeProfile>>; originalProfile?: OriginalRuntimeProfile | null; OriginalRuntime?: OriginalRuntime; DevelopmentDebugger?: DevelopmentDebugger; machines: BrowserMachine[]; engine: BrowserEngine; Emulator: ComponentType<EmulatorProps>; Monitor?: ComponentType<{ onStop: () => void; onRuntime?: (release?: () => void) => void; firmware?: "monitor" | "basic-development"; cassette?: Uint8Array; cassetteSha256?: string }>; SpectrumMonitor?: ComponentType<SpectrumMonitorProps>; C64Monitor?: ComponentType<C64MonitorProps>; BbcMonitor?: ComponentType<BbcMonitorProps>; VectrexMonitor?:ComponentType<VectrexMonitorProps>; assetBase: string; github?: GitHubClient }
 const DRAFT_KEY = "eightbit-studio.browser.dragon32.draft.v1";
 const DEFAULT_GITHUB = new SameOriginGitHub();
 const NO_BYTES = new Uint8Array();
 const SOURCE_RELEASE_URL = `https://github.com/${sourceRelease.repository}/releases/tag/${sourceRelease.tag}`;
+const supportsAssembly = (machine: BrowserMachine) => machine.id === "dragon32" || machine.assemblySample !== undefined;
 
 /** Browser capabilities populate the existing shell; no native host service is loaded. */
-export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C64Monitor, VectrexMonitor, DevelopmentDebugger, OriginalRuntime, originalProfile: defaultOriginalProfile, originalProfiles, machines, github = DEFAULT_GITHUB }: Props) {
+export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C64Monitor, BbcMonitor, VectrexMonitor, DevelopmentDebugger, OriginalRuntime, originalProfile: defaultOriginalProfile, originalProfiles, machines, github = DEFAULT_GITHUB }: Props) {
   const [project, setProject] = useState<StoredProject>();
   const localCopy = useRef<StoredProject | undefined>(undefined);
   const [recent, setRecent] = useState<StoredProject[]>(() => { try { return recentProjects(); } catch { return []; } });
@@ -58,6 +65,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const machine = machines.find((item) => item.id === (project ? projectTarget(project.project) : newTarget)) ?? machines[0]!;
   const originalProfile = originalProfiles?.[machine.id] ?? (machine.id === "dragon32" ? defaultOriginalProfile : undefined);
   const newMachine = machines.find((item) => item.id === newTarget) ?? machine;
+  const recoveryMachine = machines.find((item) => item.id === recoveryTarget) ?? machine;
   const [newName, setNewName] = useState("My first game");
   const [template, setTemplate] = useState("sample");
   const [assemblyLoad, setAssemblyLoad] = useState("28672");
@@ -90,6 +98,31 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const [c64Source,setC64Source] = useState<C64SourceLaunch>();
   const [c64Backend,setC64Backend] = useState<"chips-c64"|"original">("chips-c64");
   const c64Selected = machine.id === "c64-pal" && Boolean(C64Monitor) && c64Backend === "original";
+  const [bbcSource, setBbcSource] = useState<BbcSourceLaunch>();
+  const [bbcBackend, setBbcBackend] = useState<"mame" | "original">("mame");
+  const bbcSelected = machine.id === "bbc-model-b" && Boolean(BbcMonitor) && bbcBackend === "original";
+  const bbcLaunch = useRef<BbcSourceLaunch | undefined>(undefined);
+  const bbcPort = useRef<BbcDebuggerPort | undefined>(undefined);
+  const bbcPrevious = useRef("");
+  const [bbcStatus, setBbcStatus] = useState<BbcInspection>();
+  const [bbcDebugError, setBbcDebugError] = useState("");
+  const ownBbcDebugger = useCallback((port?: BbcDebuggerPort) => { bbcPort.current = port; }, []);
+  const inspectBbc = useCallback((snapshot: unknown, id: number, launch: BbcSourceLaunch) => {
+    if (bbcLaunch.current !== launch || !launch.debug || !launch.project) return;
+    try {
+      const status = bbcInspection(snapshot, id, launch.revision, launch.project.kind);
+      const identity = JSON.stringify(status);
+      if (identity === bbcPrevious.current) return;
+      bbcPrevious.current = identity;
+      setBbcStatus(status);
+      setBbcDebugError("");
+      if (status.state === "stopped") { setSelectedFile(undefined); setPanel("debug"); setPanelOpen(true); }
+    } catch {
+      bbcPrevious.current = "";
+      setBbcStatus(undefined);
+      setBbcDebugError("Invalid BBC debugger reply. Stop and build again.");
+    }
+  }, []);
   const [spectrumSource, setSpectrumSource] = useState<SpectrumSourceLaunch>();
   const spectrumLaunch=useRef<SpectrumSourceLaunch|undefined>(undefined);
   const spectrumPort=useRef<SpectrumDebuggerPort|undefined>(undefined);
@@ -114,7 +147,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const spectrumEligible = Boolean(SpectrumMonitor && originalSpectrumTarget(machine.id) && machine.defaultRuntime === "original");
   const [spectrumBackend, setSpectrumBackend] = useState<"original" | "mame-z80">("original");
   const spectrumSelected = spectrumEligible && (spectrumBackend === "original" || kind === "assembly");
-  const builtInSelected = originalSelected || spectrumSelected || c64Selected || vectrexSelected;
+  const builtInSelected = originalSelected || spectrumSelected || c64Selected || bbcSelected || vectrexSelected;
   const [developmentDraft, setDevelopmentDraft] = useState<DevelopmentSource>();
   const [development, setDevelopment] = useState<ReturnType<DevelopmentDebugger>>();
   const developmentRef = useRef<ReturnType<DevelopmentDebugger> | undefined>(undefined);
@@ -140,7 +173,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const closeDialog = useCallback(() => { work.current?.abort(); sequence.current++; setBusy(false); setDialog(undefined); }, []);
   const reveal = (next = "output") => { setPanel(next); setPanelOpen(true); };
 
-  const stop = useCallback(() => { spectrumLaunch.current=undefined;spectrumPort.current=undefined;spectrumPrevious.current="";setSpectrumStatus(undefined); originalSequence.current++; const normal = originalRef.current; originalRef.current = undefined; normal?.dispose(); setOriginalSession(undefined); if (normal) setMessage(`Built-in ${originalMachine.current.startsWith("dragon64") ? "Dragon 64" : "Dragon 32"} session ended. Play or Debug starts a fresh session.`); monitorRelease.current?.(); monitorRelease.current = undefined; developmentRef.current?.connection.dispose(); developmentRef.current = undefined; setDevelopment(undefined); setDevelopmentDraft(undefined); setDebugState(undefined); setDebugBusy(false); setPanel(current => current === "debug" ? "output" : current); setRunning(undefined); setMonitorOpen(undefined); setMonitorCassette(undefined); }, []);
+  const stop = useCallback(() => { setBbcSource(undefined); bbcLaunch.current = undefined; bbcPort.current = undefined; bbcPrevious.current = ""; setBbcStatus(undefined); setBbcDebugError(""); spectrumLaunch.current=undefined;spectrumPort.current=undefined;spectrumPrevious.current="";setSpectrumStatus(undefined); originalSequence.current++; const normal = originalRef.current; originalRef.current = undefined; normal?.dispose(); setOriginalSession(undefined); if (normal) setMessage(`Built-in ${originalMachine.current.startsWith("dragon64") ? "Dragon 64" : "Dragon 32"} session ended. Play or Debug starts a fresh session.`); monitorRelease.current?.(); monitorRelease.current = undefined; developmentRef.current?.connection.dispose(); developmentRef.current = undefined; setDevelopment(undefined); setDevelopmentDraft(undefined); setDebugState(undefined); setDebugBusy(false); setPanel(current => current === "debug" ? "output" : current); setRunning(undefined); setMonitorOpen(undefined); setMonitorCassette(undefined); }, []);
   useEffect(() => {
     let compact = window.innerWidth <= 700;
     if (compact) setSidebarOpen(false);
@@ -215,6 +248,15 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
     const rows=activeSource.split("\n");const start=rows.slice(0,line-1).reduce((n,row)=>n+row.length+1,0);
     editor.current?.focus();editor.current?.setSelectionRange(start,start+(rows[line-1]?.length??0));
   },[spectrumStatus,activeSource,activeSourcePath,filename]);
+  useEffect(() => {
+    const line = bbcStatus?.valuesValid ? bbcStatus.sourceLine : null;
+    if (!line || !bbcLaunch.current || activeSourcePath !== filename) return;
+    const rows = activeSource.split("\n");
+    if (line > rows.length) return;
+    const start = rows.slice(0, line - 1).reduce((offset, row) => offset + row.length + 1, 0);
+    editor.current?.focus();
+    editor.current?.setSelectionRange(start, start + rows[line - 1]!.length);
+  }, [bbcStatus, activeSource, activeSourcePath, filename]);
 
   function cancel() {
     work.current?.abort(); sequence.current++; setBusy(false); setMessage("Cancelled. Your source is unchanged.");
@@ -355,7 +397,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
       const artefact = buildResult(value);
       if (!artefact.roundTripVerified && !(machine.id === "vectrex" && artefact.cartridgeVerified === true)) throw new Error("The game file check did not complete. Choose Check & build to try again.");
       setBuilt({ revision: atRevision, result: artefact });
-      if (artefact.assembly) setMachineBreakpoint(artefact.assembly.entryAddress);
+      if (artefact.assembly) setMachineBreakpoint(machine.id === "bbc-model-b" ? null : artefact.assembly.entryAddress);
       setMessage(machine.id === "vectrex" ? "Cartridge assembled and header validated. Choose Play to run the original development runtime." : "Game file ready. Code and programme file checks passed. Choose Play to try it, or Save work to keep a copy.");
     });
   }
@@ -381,6 +423,25 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
     setC64Source({schemaVersion:1,target:"c64-pal",source,sourceSha256:built.result.sourceSha256,prgSha256:built.result.cassetteSha256});
     setMonitorOpen("c64-original"); closeDialog(); reveal("emulator");
   }
+  function runBbc(debug = false) {
+    if (!bbcSelected || !built || built.revision !== revision.current || !built.result.sourceSha256
+      || busy || running || monitorOpen || developmentRef.current || originalRef.current || debugBusy) return;
+    const ready = built.result;
+    const launch = { schemaVersion: 1 as const, target: "bbc-model-b" as const, sourceSha256: built.result.sourceSha256, ssdSha256: ready.cassetteSha256 };
+    let next: BbcSourceLaunch;
+    if (debug || kind === "assembly") {
+      const buildId = ready.assembly?.buildId ?? ready.projectRevision;
+      if (!currentSnapshot || !buildId) return;
+      const breakpoint: BbcBreakpoint | undefined = !debug ? undefined
+        : machineSourceLine !== null ? { kind: "source", sourceLine: machineSourceLine }
+          : kind === "assembly" && machineBreakpoint !== null ? { kind: "address", address: machineBreakpoint } : { kind: "default" };
+      next = { ...launch, project: currentSnapshot, revision: buildId, ...(breakpoint ? { debug: breakpoint } : {}) };
+    } else next = { ...launch, source };
+    bbcLaunch.current = next;
+    bbcPrevious.current = "";
+    setBbcStatus(undefined); setBbcDebugError(""); setBbcSource(next);
+    setMonitorOpen("bbc-original"); closeDialog(); reveal("emulator");
+  }
   function run() {
     if (vectrexSelected) {
       if (!built || built.revision !== revision.current || !built.result.sourceSha256 || busy || running || monitorOpen) return;
@@ -388,9 +449,10 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
       setMonitorOpen("vectrex-original");closeDialog();reveal("emulator");return;
     }
     if (c64Selected) { runC64Original(); return; }
+    if (bbcSelected) { runBbc(); return; }
     if (spectrumSelected) { runSpectrumDevelopment(); return; }
     if (originalSelected) { void originalAction(); return; }
-    if (!built || built.revision !== revision.current || busy || running || monitorOpen || development || originalSession || kind !== "basic") return;
+    if (!built || built.revision !== revision.current || busy || running || monitorOpen || development || originalSession || (kind === "assembly" && (machine.id !== "bbc-model-b" || !built.result.assembly))) return;
     if (!firmware.current || firmwareTarget.current !== machine.id) {
       reveal("emulator"); setMessage(`Choose your ${machine.label} system ROM to play. Your game file is ready.`); setDialog("rom"); return;
     }
@@ -511,23 +573,37 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
     catch(error){if(spectrumLaunch.current===launch)setMessage(error instanceof Error?error.message:"Spectrum debugger failed.");}
     finally{if(spectrumLaunch.current===launch)setDebugBusy(false);}
   }
+  async function bbcDebugAction(operation: "step" | "continue" | "pause") {
+    const port = bbcPort.current;
+    const launch = bbcLaunch.current;
+    if (!port || !launch?.debug || debugBusy || (operation !== "pause" && !bbcStatus?.valuesValid)) return;
+    setDebugBusy(true);
+    setBbcDebugError("");
+    try { await port.command(operation, bbcStatus?.stopId ?? 0); }
+    catch (error) {
+      if (bbcLaunch.current === launch) setBbcDebugError(error instanceof Error ? error.message : "BBC debugger command failed.");
+    }
+    finally { if (bbcLaunch.current === launch) setDebugBusy(false); }
+  }
   function command(id: EditorCommandId) {
     if (id === "save" && hasDocument) setDialog("save");
-    if (id === "build" && hasDocument && (kind === "basic" || machine.id === "dragon32" || machine.id === "vectrex" || originalSpectrumTarget(machine.id)) && !busy && !running && !monitorOpen && !development && !originalSession) build();
+    if (id === "build" && hasDocument && (kind === "basic" || supportsAssembly(machine)) && !busy && !running && !monitorOpen && !development && !originalSession) build();
     if (id === "run") run();
-    if (id === "debug") { if (spectrumDebugAvailable) runSpectrumDevelopment(true); else if (originalSelected) void originalAction(true); else if (developmentDraft) void developmentAction("start"); }
-    if (id === "stop") { const normal = Boolean(originalRef.current); stop(); reveal(); if (!normal) setMessage(monitorOpen === "c64-original" ? "Original C64 session stopped." : monitorOpen ? "Original monitor stopped." : "Game stopped. Your code and game file are ready to use again."); }
+    if (id === "debug") { if (bbcDebugAvailable) runBbc(true); else if (spectrumDebugAvailable) runSpectrumDevelopment(true); else if (originalSelected) void originalAction(true); else if (developmentDraft) void developmentAction("start"); }
+    if (id === "stop") { const normal = Boolean(originalRef.current); stop(); reveal(); if (!normal) setMessage(monitorOpen === "c64-original" ? "Original C64 session stopped." : monitorOpen === "bbc-original" ? "Original BBC session stopped." : monitorOpen ? "Original monitor stopped." : "Game stopped. Your code and game file are ready to use again."); }
   }
   const spectrumDebugAvailable=Boolean(SpectrumMonitor && originalSpectrumTarget(machine.id) && (!spectrumEligible || spectrumSelected) && hasDocument && built?.revision===revision.current && built.result.sourceSha256);
+  const bbcDebugAvailable = Boolean(bbcSelected && hasDocument && built?.revision === revision.current
+    && built.result.sourceSha256 && (kind === "assembly" ? built.result.assembly : built.result.projectRevision));
   const machineDebugAvailable = Boolean(hasDocument && originalSelected && kind === "assembly" && (built?.revision === revision.current && built.result.assembly || machineMedia?.revision === revision.current));
   const basicDebugAvailable = Boolean(hasDocument && (developmentDraft || originalSelected && kind === "basic" && built?.revision === revision.current));
   const machineStatus = debugState && isMachineInspection(debugState) ? debugState.status : undefined;
   const basicStatus = debugState && !isMachineInspection(debugState) ? debugState.status : undefined;
   const availability = {
     save: hasDocument,
-    build: hasDocument && (kind === "basic" || machine.id === "dragon32" || machine.id === "vectrex" || originalSpectrumTarget(machine.id)) && !debugBusy && !busy && !running && !monitorOpen && !development && !originalSession,
-    run: hasDocument && ((built?.revision === revision.current && (kind === "basic" || builtInSelected && Boolean(built.result.assembly))) || (originalSelected && machineMedia?.revision === revision.current)) && !debugBusy && !busy && !running && !monitorOpen && !development && !originalSession,
-    stop: Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft) || (originalSelected && debugBusy), debug: Boolean((spectrumDebugAvailable ? machineSourceLine!==null : machineDebugAvailable ? machineBreakpoint !== null || machineSourceLine !== null : basicDebugAvailable && breakpointLine) && !busy && !running && (!monitorOpen || (developmentDraft && monitorOpen === "basic-development")) && !debugBusy && ((!development && !originalSession) || debugState?.status.state === "ready")),
+    build: hasDocument && (kind === "basic" || supportsAssembly(machine)) && !debugBusy && !busy && !running && !monitorOpen && !development && !originalSession,
+    run: hasDocument && ((built?.revision === revision.current && (kind === "basic" || (builtInSelected || machine.id === "bbc-model-b") && Boolean(built.result.assembly))) || (originalSelected && machineMedia?.revision === revision.current)) && !debugBusy && !busy && !running && !monitorOpen && !development && !originalSession,
+    stop: Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft) || (originalSelected && debugBusy), debug: Boolean((bbcDebugAvailable || (spectrumDebugAvailable ? machineSourceLine !== null : machineDebugAvailable ? machineBreakpoint !== null || machineSourceLine !== null : basicDebugAvailable && breakpointLine)) && !busy && !running && (!monitorOpen || (developmentDraft && monitorOpen === "basic-development")) && !debugBusy && ((!development && !originalSession) || debugState?.status.state === "ready")),
   };
 
   async function read(file: File): Promise<Uint8Array> {
@@ -543,7 +619,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       if (bytes.length > MAX_SOURCE_BYTES) throw new Error("Source exceeds the 1 MiB browser limit.");
       const importedKind = file.name.toLowerCase().endsWith(".asm") ? "assembly" : "basic";
-      if (importedKind === "assembly" && recoveryTarget !== "dragon32" && recoveryTarget !== "vectrex" && !originalSpectrumTarget(recoveryTarget)) throw new Error("This browser edition supports BASIC for this computer. Open assembly source in the desktop edition.");
+      if (importedKind === "assembly" && !supportsAssembly(recoveryMachine)) throw new Error("This browser edition supports BASIC for this computer. Open assembly source in the desktop edition.");
       setPreview({ kind: importedKind, source: text, warningCount: 0, target: recoveryTarget });
       reveal("import"); setMessage("Preview ready. Choose Edit this copy to open it; the original file is preserved.");
     } catch (error: unknown) { if (ticket === sequence.current) { reveal(); setMessage(error instanceof Error ? error.message : "Cannot read this source file."); } }
@@ -610,7 +686,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   }
   useEffect(() => {
     const shortcut = (event: KeyboardEvent) => {
-      if (event.key === "F5" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (basicDebugAvailable || machineDebugAvailable)) {
+      if (event.key === "F5" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey && (basicDebugAvailable || machineDebugAvailable || bbcDebugAvailable)) {
         event.preventDefault();
         if (!event.repeat && !dialog && availability.debug) command("debug");
         return;
@@ -639,11 +715,13 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const developmentBuild = Monitor && machine.id === "dragon32" && built?.revision === revision.current && kind === "basic" ? <button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft)} onClick={mountDevelopmentBuild}>Mount built cassette in original BASIC (development)</button> : null;
   const dragonSelection = originalEligible && <label>Emulator<select aria-label="Project emulator" value={originalSelected ? "original" : projectBackend} disabled={busy || debugBusy || Boolean(running) || Boolean(monitorOpen) || Boolean(developmentDraft) || Boolean(originalSession)} onChange={event => setProjectBackend(event.target.value === "original" ? "original" : "xroar")}>{machine.id === "dragon32" && <option value="xroar" disabled={kind === "assembly"}>XRoar</option>}<option value="original">{originalProfile ? originalRuntimeLabel(originalProfile) : "Original BASIC"}</option></select></label>;
   const c64Selection = C64Monitor && machine.id === "c64-pal" && <label>Emulator<select aria-label="Project emulator" value={c64Backend} disabled={busy || Boolean(running) || Boolean(monitorOpen)} onChange={event=>setC64Backend(event.target.value === "original" ? "original" : "chips-c64")}><option value="chips-c64">chips · supplied ROM</option><option value="original">Original C64 (development)</option></select></label>;
-  const emulatorSelection = (vectrexSelected ? <p>Original Vectrex development executive · built-in assembler, vectors, sound and controls. Compatibility qualification is incomplete.</p> : null) || c64Selection || (spectrumEligible ? <label>Emulator<select aria-label="Project emulator" value={spectrumSelected ? "original" : spectrumBackend} disabled={busy || debugBusy || Boolean(running) || Boolean(monitorOpen) || Boolean(developmentDraft) || Boolean(originalSession)} onChange={event => setSpectrumBackend(event.target.value === "mame-z80" ? "mame-z80" : "original")}><option value="original">Original {originalSpectrumTarget(machine.id) ? spectrumModelName(machine.id) : "Spectrum"}</option><option value="mame-z80" disabled={kind === "assembly"}>MAME · supplied ROM</option></select></label> : dragonSelection);
+  const bbcSelection = BbcMonitor && machine.id === "bbc-model-b" && <label>Emulator <select aria-label="Project emulator" value={bbcBackend} disabled={busy || Boolean(running) || Boolean(monitorOpen)} onChange={event => setBbcBackend(event.target.value === "original" ? "original" : "mame")}><option value="mame">MAME · supplied ROM</option><option value="original">Original BBC (development)</option></select></label>;
+  const emulatorSelection = (vectrexSelected ? <p>Original Vectrex development executive · built-in assembler, vectors, sound and controls. Compatibility qualification is incomplete.</p> : null) || c64Selection || bbcSelection || (spectrumEligible ? <label>Emulator<select aria-label="Project emulator" value={spectrumSelected ? "original" : spectrumBackend} disabled={busy || debugBusy || Boolean(running) || Boolean(monitorOpen) || Boolean(developmentDraft) || Boolean(originalSession)} onChange={event => setSpectrumBackend(event.target.value === "mame-z80" ? "mame-z80" : "original")}><option value="original">Original {originalSpectrumTarget(machine.id) ? spectrumModelName(machine.id) : "Spectrum"}</option><option value="mame-z80" disabled={kind === "assembly"}>MAME · supplied ROM</option></select></label> : dragonSelection);
   const spectrumDevelopmentControls = SpectrumMonitor && originalSpectrumTarget(machine.id) && !monitorOpen && <><p>{c64Selected ? "Original C64 uses its bundled development firmware. No system ROM is needed; chips remains available with supplied firmware." : spectrumSelected ? "Original Spectrum uses its bundled firmware. BASIC and assembly run without setup; compatibility qualification is in progress." : "Original Spectrum is available for development without a system ROM. MAME remains the compatibility option below."}</p><button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(developmentDraft)} onClick={() => startOriginal("spectrum-development")}>Start original Spectrum (development)</button>{!spectrumSelected && built?.revision === revision.current && built.result.sourceSha256 && <button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(developmentDraft)} onClick={()=>runSpectrumDevelopment()}>Run current build in original Spectrum (development)</button>}</>;
   const romSetup = <div className="browser-rom-setup">
     {spectrumDevelopmentControls}
     {c64Selected && <p>Original C64 uses bundled development firmware. Check &amp; build, then Play. Use chips with your supplied ROM for the retained compatibility route.</p>}
+    {bbcSelected && <p>Original BBC uses its bundled development firmware. Check &amp; build, then Play or choose a breakpoint in Debug.</p>}
     {emulatorSelection}
     {originalSelected && <p>{originalProfile && originalRuntimeLabel(originalProfile)} uses its bundled firmware. Choose Play after checking the current source or selecting a machine-code file. Cartridges are unsupported on the website; use the desktop edition with XRoar.</p>}
     {Monitor && machine.id === "dragon32" && !monitorOpen && <><p>{originalEligible ? "Original firmware needs no system ROM. XRoar uses the system ROM you choose below." : "Original firmware needs no system ROM. Original BASIC is in development; BASIC games can use XRoar below."}</p><button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft)} onClick={() => startOriginal("monitor")}>Start original monitor</button><button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft)} onClick={() => startOriginal("basic-development")}>Start original BASIC (development)</button></>}
@@ -681,8 +759,8 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
           {Monitor && machine.id === "dragon32" && <button type="button" disabled={busy || Boolean(running) || Boolean(originalSession) || Boolean(monitorOpen) || Boolean(developmentDraft)} onClick={() => startOriginal("basic-development")}>Start original BASIC (development)</button>}
           {developmentBuild}
           {spectrumDevelopmentControls}
-          <p>{c64Selected ? "Original C64 uses its bundled development firmware. No system ROM is needed; chips remains available with supplied firmware." : spectrumSelected ? "Original Spectrum uses its bundled firmware. No system ROM or external assembler is needed. Choose MAME for the separate supplied-ROM option." : originalSelected ? "Original BASIC uses its bundled firmware. Cartridges are unsupported on the website; use the desktop edition with XRoar." : "The computer’s built-in software. Add your own to play; editing and saving work without it."}</p>
-          {!spectrumSelected && !c64Selected && !vectrexSelected && romPicker}
+          <p>{bbcSelected ? "Original BBC uses its bundled development firmware." : c64Selected ? "Original C64 uses its bundled development firmware. No system ROM is needed; chips remains available with supplied firmware." : spectrumSelected ? "Original Spectrum uses its bundled firmware. No system ROM or external assembler is needed. Choose MAME for the separate supplied-ROM option." : originalSelected ? "Original BASIC uses its bundled firmware. Cartridges are unsupported on the website; use the desktop edition with XRoar." : "The computer’s built-in software. Add your own to play; editing and saving work without it."}</p>
+          {!spectrumSelected && !c64Selected && !bbcSelected && !vectrexSelected && romPicker}
           {firmwareReady && <p>ROM ready · kept only until this page closes.</p>}
           <button type="button" disabled={!firmwareReady} onClick={() => { stop(); firmware.current?.fill(0); firmware.current = undefined; setFirmwareReady(false); reveal(); setMessage("System ROM removed from this page. Choose it again when you want to play."); }}>Remove ROM</button>
         </section>
@@ -702,32 +780,58 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
   const welcome = <ProjectWelcome machines={machines} recent={recent} busy={busy} onCreate={() => { setNewName("My first game"); setDialog("create"); }} onOpen={() => setDialog("open")} onRecent={openRecent} onSettings={() => { setView("settings"); setSidebarOpen(true); }} onGitHub={() => setDialog("github")} message={storageState.includes("failed") ? storageState : ""} />;
   return <div className="browser-workbench"><WorkbenchShell sidebarOpen={sidebarOpen} sidebar={sidebar}
     activity={<><button type="button" className={view === "explorer" && sidebarOpen ? "active" : ""} aria-label="Explorer" aria-expanded={view === "explorer" && sidebarOpen} onClick={() => { setView("explorer"); setSidebarOpen(view !== "explorer" || !sidebarOpen); }}><FilesIcon /></button><div className="activity-spacer"/><button type="button" aria-label="Computer setup" className={view === "settings" && sidebarOpen ? "active" : ""} aria-expanded={view === "settings" && sidebarOpen} onClick={() => { setView("settings"); setSidebarOpen(view !== "settings" || !sidebarOpen); }}><SettingsIcon /></button></>}
-    toolbar={<EditorToolbar enabled={availability} sessionActive={Boolean(running) || Boolean(monitorOpen) || Boolean(development) || Boolean(originalSession) || (originalSelected && debugBusy)} supportsDebug={Boolean(basicDebugAvailable || machineDebugAvailable || spectrumDebugAvailable)} keepSaveVisible labels={{ save: "Save work", build: "Check & build", run: "Play" }} onCommand={command}>{machine.label} / {hasDocument ? project?.project.name ?? filename : "Projects"}</EditorToolbar>}
+    toolbar={<EditorToolbar enabled={availability} sessionActive={Boolean(running) || Boolean(monitorOpen) || Boolean(development) || Boolean(originalSession) || (originalSelected && debugBusy)} supportsDebug={Boolean(basicDebugAvailable || machineDebugAvailable || spectrumDebugAvailable || bbcDebugAvailable)} keepSaveVisible labels={{ save: "Save work", build: "Check & build", run: "Play" }} onCommand={command}>{machine.label} / {hasDocument ? project?.project.name ?? filename : "Projects"}</EditorToolbar>}
     editor={<>{hasDocument && <EditorTabs tabs={[{ path: filename, dirty, badge: kind === "basic" ? "B" : "A", badgeClass: "basic" }, ...(selectedFile ? [{ path: selectedFile, dirty: dirty && sourcePaths.includes(selectedFile), badge: "", badgeClass: "" }] : [])]} activePath={selectedFile ?? filename} onSelect={(path) => selectFile(path === filename ? undefined : path)} onClose={(path) => { if (path !== filename) { selectFile(undefined); return; } closeProject(); }} />}
       {hasDocument && showHelp && <div className="browser-guide" aria-label="Game creation steps"><ol><li aria-current={!built && !running && !busy ? "step" : undefined}>1 Edit</li><li aria-current={busy ? "step" : undefined}>2 Check &amp; build</li><li aria-current={built ? "step" : undefined}>3 Play</li><li>4 Save</li></ol><p>{nextStep}</p></div>}
       {hasDocument ? <>{kind === "basic" && showHelp && <p className="browser-editor-tip">{sampleHint ? "Try changing the winning number on line 40. " : ""}BASIC line numbers set the order of instructions; they are not memory addresses.</p>}{!sourceSelected && selectedFile ? <div className="browser-project-file"><p className="browser-muted">Project guidance and settings are preserved in downloads and GitHub saves. Edit these files in the desktop edition; this browser edits the programme source.</p><textarea aria-label={`Project file ${selectedFile}`} readOnly value={selectedFile === machine.manifest ? project?.project.manifest ?? "" : project?.project.supportFiles[selectedFile] ?? ""} /></div> : <BrowserEditor target={machine.id} label={machine.label} source={activeSource} basic={kind === "basic"} busy={busy} engine={engine} inputRef={editor} onChange={editSource} />}</> : welcome}</>}
-    panel={{ open: panelOpen, active: panel, onSelect: (id) => reveal(id), onClose: () => { setPanelOpen(false); stop(); }, label: panel === "debug" ? "Debug" : panel === "emulator" ? "Game" : panel === "import" ? "Source preview" : "Results", tabs: [...((basicDebugAvailable || machineDebugAvailable || spectrumDebugAvailable) ? [{ id: "debug", label: "Debug" }] : []), { id: "output", label: "Results" }, { id: "emulator", label: "Game" }, { id: "import", label: "Source preview" }], content: <>
+    panel={{ open: panelOpen, active: panel, onSelect: (id) => reveal(id), onClose: () => { setPanelOpen(false); stop(); }, label: panel === "debug" ? "Debug" : panel === "emulator" ? "Game" : panel === "import" ? "Source preview" : "Results", tabs: [...((basicDebugAvailable || machineDebugAvailable || spectrumDebugAvailable || bbcDebugAvailable) ? [{ id: "debug", label: "Debug" }] : []), { id: "output", label: "Results" }, { id: "emulator", label: "Game" }, { id: "import", label: "Source preview" }], content: <>
       {originalSession && <div className="browser-output" hidden={panel !== "emulator"}><MonitorConsole machine={originalProfile?.target ?? "dragon32"} sessionId={originalSession.owner.sessionId} transport={originalSession.transport} onStop={stop} /></div>}
       {development && <div className="browser-output" hidden={panel !== "emulator"}><MonitorConsole sessionId={development.sessionId} transport={development.connection.monitor} onStop={stop} /></div>}
+      {panel === "debug" && bbcDebugAvailable && <>
+        {bbcDebugError && <p role="alert">{bbcDebugError}</p>}
+        <MachineDebugPanel cpuLabel={kind === "assembly" ? "6502" : "BBC BASIC"}
+          runtimeMissing="Build the current BBC source" assemblerMissing="Build the current BBC source"
+          addressPlaceholder="$1900" addressBreakpoints={kind === "assembly"} breakpointRequired={false} byteRegisters={["a", "x", "y", "p", "sp"]}
+          memoryUnavailable="This stop is outside physical Model B RAM."
+          showDisassembly={false} busy={busy || debugBusy} active={Boolean(bbcSource?.debug)}
+          runtime="Original BBC Model B" assembler={kind === "assembly" ? "Built-in 6502 assembler" : "Built-in BBC BASIC compiler"}
+          breakpointHint={kind === "assembly" ? "Default breakpoint at $1900." : "Default breakpoint at the first numbered source row."}
+          breakpoint={machineSourceLine === null ? null : { sourceUri: filename, sourceLine: machineSourceLine }}
+          addressBreakpoint={kind === "assembly" ? machineBreakpoint : null} status={bbcStatus ?? null}
+          breakpointLabel={bbcStatus?.basicLine == null ? undefined : `Verified breakpoint at BASIC line ${bbcStatus.basicLine}`}
+          continuing={Boolean(bbcSource?.debug && !bbcStatus && !bbcDebugError)}
+          onAddressBreakpoint={address => { setMachineBreakpoint(address); setMachineSourceLine(null); }}
+          onStart={() => runBbc(true)} onStep={() => void bbcDebugAction("step")}
+          onContinue={() => void bbcDebugAction("continue")} onPause={() => void bbcDebugAction("pause")}
+          onTerminate={stop} onFocus={() => reveal("emulator")} focusLabel="Show Game"
+          sourceInput={<label>BBC source breakpoint row<input type="number" min="1" max={128 * 1024}
+            value={machineSourceLine ?? ""} disabled={busy || debugBusy || Boolean(monitorOpen) || !sourceSelected}
+            onChange={event => {
+              const row = Number(event.currentTarget.value);
+              setMachineSourceLine(Number.isSafeInteger(row) && row > 0 && row <= 128 * 1024 ? row : null);
+              setMachineBreakpoint(null);
+            }} /></label>} />
+      </>}
       {panel === "debug" && spectrumDebugAvailable && <MachineDebugPanel cpuLabel="Z80" runtimeMissing="Build the current source" assemblerMissing="Build the current source" addressPlaceholder="$6000" addressBreakpoints={false} byteRegisters={[]} showDisassembly={false} busy={busy||debugBusy} active={monitorOpen==="spectrum-development"&&spectrumSource?.breakpointLine!==undefined} runtime="Original Spectrum (development)" assembler={kind==="basic"?"Built-in BASIC compiler":"Built-in Z80 assembler"} breakpoint={machineSourceLine===null?null:{sourceUri:filename,sourceLine:machineSourceLine}} addressBreakpoint={null} status={spectrumStatus??null} continuing={monitorOpen==="spectrum-development"&&spectrumSource?.breakpointLine!==undefined&&!spectrumStatus} onAddressBreakpoint={()=>{}} onStart={()=>runSpectrumDevelopment(true)} onStep={()=>void spectrumDebugAction("step")} onContinue={()=>void spectrumDebugAction("continue")} onPause={()=>void spectrumDebugAction("pause")} onTerminate={stop} onFocus={()=>reveal("emulator")} focusLabel="Show Game" sourceInput={<label>Source breakpoint line<input aria-label="Spectrum source breakpoint line" type="number" min="1" value={machineSourceLine??""} disabled={busy||debugBusy||Boolean(monitorOpen)} onChange={event=>{const line=Number(event.target.value);setMachineSourceLine(Number.isSafeInteger(line)&&line>0?line:null);}}/></label>}/>}
       {panel === "debug" && machineDebugAvailable && <MachineDebugPanel cpuLabel="6809" runtimeMissing="Build the current assembly source" assemblerMissing="Imported machine-code file" addressPlaceholder="$7000" byteRegisters={["a", "b", "cc", "dp"]} busy={busy || debugBusy} active={Boolean(originalSession)} runtime={originalProfile ? originalRuntimeLabel(originalProfile) : null} assembler="Built-in 6809 assembler" breakpoint={machineSourceLine === null ? null : { sourceUri: machineSourceUri ?? activeSourcePath, sourceLine: machineSourceLine }} addressBreakpoint={machineBreakpoint} status={machineStatus ? { ...machineStatus, registers: machineStatus.registers ? { ...machineStatus.registers } : null } : null} continuing={machineStatus?.state === "running"} onAddressBreakpoint={address => { setMachineBreakpoint(address); setMachineSourceLine(null); }} onStart={() => void originalAction(true)} onStep={() => void machineDebugAction("step")} onContinue={() => void machineDebugAction("continue")} onPause={() => void machineDebugAction("pause")} onTerminate={stop} onFocus={() => reveal("emulator")} focusLabel="Show Game" sourceInput={built?.result.assembly ? <label>Assembly breakpoint line · {activeSourcePath}<input aria-label="Assembly breakpoint line" type="number" min="1" value={machineSourceLine ?? ""} disabled={!sourceSelected || busy || debugBusy || Boolean(originalSession)} onChange={event => { const line = Number(event.target.value); setMachineSourceLine(Number.isSafeInteger(line) && line > 0 ? line : null); setMachineSourceUri(activeSourcePath); }} /></label> : undefined} />}
       {panel === "debug" && basicDebugAvailable && <BasicDebugPanel busy={busy || debugBusy} active={Boolean(development || originalSession)} canStart={(!development && !originalSession) || debugState?.status.state === "ready"} description={originalSelected ? `${message} Original BASIC · each new Debug action builds and loads the current source.` : `${message} Original BASIC development; full compatibility is not yet qualified.`} breakpointLine={breakpointLine} status={basicStatus ?? null} onBreakpointLine={setBreakpointLine} onStart={() => { if (originalSelected) void originalAction(true); else void developmentAction("start"); }} onContinue={() => { if (originalSelected) void originalAction(true, true); else void developmentAction("continue"); }} onTerminate={stop} />}
-      {monitorOpen && monitorOpen !== "spectrum-development" && monitorOpen !== "c64-original" && monitorOpen !== "vectrex-original" && Monitor && <div className="browser-output" hidden={panel !== "emulator"}><Monitor key={monitorOpen} firmware={monitorOpen} cassette={monitorCassette?.bytes} cassetteSha256={monitorCassette?.sha256} onRuntime={ownMonitor} onStop={stop} /></div>}
+      {monitorOpen && monitorOpen !== "spectrum-development" && monitorOpen !== "c64-original" && monitorOpen !== "bbc-original" && monitorOpen !== "vectrex-original" && Monitor && <div className="browser-output" hidden={panel !== "emulator"}><Monitor key={monitorOpen} firmware={monitorOpen} cassette={monitorCassette?.bytes} cassetteSha256={monitorCassette?.sha256} onRuntime={ownMonitor} onStop={stop} /></div>}
       {monitorOpen === "vectrex-original" && VectrexMonitor && vectrexSource && <div className="browser-output" hidden={panel !== "emulator"}><VectrexMonitor source={vectrexSource} onRuntime={ownMonitor} onStop={stop}/></div>}
       {monitorOpen === "c64-original" && C64Monitor && c64Source && <div className="browser-output" hidden={panel !== "emulator"}><C64Monitor source={c64Source} onRuntime={ownMonitor} onStop={stop}/></div>}
+      {monitorOpen === "bbc-original" && BbcMonitor && bbcSource && <div className="browser-output" hidden={panel !== "emulator"}><BbcMonitor source={bbcSource} onRuntime={ownMonitor} onDebugger={ownBbcDebugger} onInspection={inspectBbc} onStop={stop}/></div>}
       {monitorOpen === "spectrum-development" && SpectrumMonitor && <div className="browser-output" hidden={panel !== "emulator"}><SpectrumMonitor target={originalSpectrumTarget(machine.id) ? machine.id : undefined} source={spectrumSource} onRuntime={ownMonitor} onDebugger={ownSpectrumDebugger} onInspection={inspectSpectrum} onStop={stop}/></div>}
       {running && <div hidden={panel !== "emulator"}><Emulator key={running.session} {...running} onState={runtimeState} /></div>}
       {panel === "emulator" && !running && !monitorOpen && !development && !originalSession && <div className="browser-output">{!busy && dialog !== "rom" && romSetup}<p role="status">{busy ? message : built ? message : "Choose Check & build to prepare a game, then Play."}</p>{built && !busy && (firmwareReady || builtInSelected) && <button type="button" onClick={run}><PlayIcon />Play game</button>}{busy && <button type="button" onClick={cancel}>Cancel operation</button>}</div>}
       {panel === "output" && output}
-      {panel === "import" && (preview ? <div className="browser-import"><div className="browser-import-heading"><p>{preview.kind === "basic" ? "Recovered editable BASIC code" : "Reconstructed machine code (6809 assembly)"} · {preview.warningCount} warnings</p><button type="button" disabled={busy || Boolean(running)} onClick={usePreview}>Edit this copy</button></div>{preview.kind === "assembly" && <p className="browser-muted">Original names and comments cannot be recovered. Open a copy to inspect or save it. Play uses the selected original file until you edit the listing.</p>}<textarea aria-label="Imported source preview" readOnly value={preview.source} /></div> : <div className="browser-output"><p>Open your work or recover source from a game to inspect a copy.</p><button type="button" disabled={busy || Boolean(running)} onClick={() => setDialog("recover")}>Recover source…</button></div>)}
+      {panel === "import" && (preview ? <div className="browser-import"><div className="browser-import-heading"><p>{preview.kind === "basic" ? "Recovered editable BASIC code" : preview.machineCode ? "Reconstructed machine code (6809 assembly)" : "Editable assembly source"} · {preview.warningCount} warnings</p><button type="button" disabled={busy || Boolean(running)} onClick={usePreview}>Edit this copy</button></div>{preview.machineCode && <p className="browser-muted">Original names and comments cannot be recovered. Open a copy to inspect or save it. Play uses the selected original file until you edit the listing.</p>}<textarea aria-label="Imported source preview" readOnly value={preview.source} /></div> : <div className="browser-output"><p>Open your work or recover source from a game to inspect a copy.</p><button type="button" disabled={busy || Boolean(running)} onClick={() => setDialog("recover")}>Recover source…</button></div>)}
     </> }}
     status={<><span>{machine.label}</span><span>{kind === "basic" ? "BASIC" : `${machine.cpu} assembly`}</span><span>{busy ? "Working…" : running || monitorOpen ? "Playing" : "On your device"}</span><button type="button" onClick={() => reveal()}>Results</button><span className="browser-storage-state">{hasDocument ? storageState : "Projects"}</span></>} />
     {dialog === "github" && <GitHubDialog client={github} localProjectId={project?.id} project={currentSnapshot} cloud={project?.cloud} onClose={closeDialog} onOpen={openRemote} onSaved={savedRemote} />}
     {dialog && dialog !== "github" && <BrowserDialog title={dialog === "create" ? "Create new project" : dialog === "save" ? "Save your work" : dialog === "open" ? "Load existing project" : dialog === "rom" ? `Set up your virtual ${machine.label}` : "Recover source from a game"} onClose={dialog === "rom" ? dismissRom : closeDialog}>
-      {dialog === "create" ? <form onSubmit={(event) => { event.preventDefault(); createProject(newName, template === "assembly" ? (newTarget === "vectrex" || originalSpectrumTarget(newTarget)) ? newMachine.assemblySample ?? "" : "START\n        lda #65\n        sta $0400\n        rts\n" : template === "sample" ? newMachine.sample : "", (newTarget === "vectrex" || template === "assembly" && (newTarget === "dragon32" || originalSpectrumTarget(newTarget))) ? "assembly" : "basic", newTarget, template === "assembly" && newTarget === "dragon32" ? { loadAddress: Number(assemblyLoad), entrySymbol: assemblyEntry } : undefined); }}>
+      {dialog === "create" ? <form onSubmit={(event) => { event.preventDefault(); createProject(newName, template === "assembly" ? newTarget !== "dragon32" ? newMachine.assemblySample ?? "" : "START\n        lda #65\n        sta $0400\n        rts\n" : template === "sample" ? newMachine.sample : "", (newTarget === "vectrex" || template === "assembly" && supportsAssembly(newMachine)) ? "assembly" : "basic", newTarget, template === "assembly" && newTarget === "dragon32" ? { loadAddress: Number(assemblyLoad), entrySymbol: assemblyEntry } : undefined); }}>
         <label className="browser-field">Project name<input autoFocus required maxLength={64} value={newName} onChange={(event) => setNewName(event.currentTarget.value)} /></label>
-        <label className="browser-field">Computer<select value={newTarget} onChange={(event) => { setNewTarget(event.currentTarget.value); if (event.currentTarget.value !== "dragon32" && !originalSpectrumTarget(event.currentTarget.value) && template === "assembly") setTemplate("sample"); }}>{["6809", "6502", "Z80"].map((cpu) => <optgroup key={cpu} label={cpu}>{machines.filter((machine) => machine.cpu === cpu).map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</optgroup>)}</select></label>
-        <label className="browser-field">Start with<select value={template} onChange={(event) => setTemplate(event.currentTarget.value)}><option value="sample">{newTarget === "vectrex" ? "Vector, sound and controls" : newTarget === "dragon32" ? "Guess the number — sample game" : "Starter BASIC programme"}</option><option value="blank">{newTarget === "vectrex" ? "Blank assembly project" : "Blank BASIC project"}</option>{(newTarget === "dragon32" || newMachine.assemblySample) && <option value="assembly">{newMachine.cpu} assembly project</option>}</select></label>
+        <label className="browser-field">Computer<select value={newTarget} onChange={(event) => { setNewTarget(event.currentTarget.value); if (!machines.some(item => item.id === event.currentTarget.value && supportsAssembly(item)) && template === "assembly") setTemplate("sample"); }}>{["6809", "6502", "Z80"].map((cpu) => <optgroup key={cpu} label={cpu}>{machines.filter((machine) => machine.cpu === cpu).map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</optgroup>)}</select></label>
+        <label className="browser-field">Start with<select value={template} onChange={(event) => setTemplate(event.currentTarget.value)}><option value="sample">{newTarget === "vectrex" ? "Vector, sound and controls" : newTarget === "dragon32" ? "Guess the number — sample game" : "Starter BASIC programme"}</option><option value="blank">{newTarget === "vectrex" ? "Blank assembly project" : "Blank BASIC project"}</option>{supportsAssembly(newMachine) && <option value="assembly">{newMachine.cpu} assembly project</option>}</select></label>
         {newTarget === "dragon32" && template === "assembly" && <><label className="browser-field">Load address (decimal)<input required type="number" min="1024" max="32767" value={assemblyLoad} onChange={event => setAssemblyLoad(event.currentTarget.value)} /></label><label className="browser-field">Entry symbol<input required maxLength={64} value={assemblyEntry} onChange={event => setAssemblyEntry(event.currentTarget.value)} /></label></>}
         <p className="browser-muted">{newMachine.label} {newTarget === "vectrex" || template === "assembly" ? `${newMachine.cpu} assembly` : "BASIC"}. Use letters, numbers, spaces or hyphens. Your project will recover automatically on this device.</p>
         <button className="primary-button" type="submit" disabled={busy}>Create project</button><p role="status">{busy ? "Creating your project…" : message.startsWith("DSW1010") ? message : ""}</p>
@@ -741,7 +845,7 @@ export function BrowserWorkbench({ engine, Emulator, Monitor, SpectrumMonitor, C
       </div><p className="browser-muted">Local recovery can be cleared by the browser and is not synchronised with iCloud. Choose your exported file’s destination in Files or Downloads.</p></> : dialog === "open" ? <><p>Choose a saved project ZIP or browser project file. Source files and legacy drafts open as a preview.</p>
         {fileControl("Choose project file…", ".zip,.json", (file) => { closeDialog(); void loadProject(file); })}
         <button type="button" onClick={() => setDialog("github")}>Open from GitHub</button>
-        <p className="browser-muted">Local recovery stays in this browser. Download or use GitHub for a durable copy. Single-source BASIC, Dragon 32 RAM assembly, Spectrum assembly and Vectrex cartridge source projects are supported. Other assembly project types use the desktop edition.</p><label className="browser-field">Computer for source files<select value={recoveryTarget} onChange={(event) => setRecoveryTarget(event.currentTarget.value)}>{machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</select></label>{fileControl("Choose source file…", recoveryTarget === "vectrex" ? ".asm,.txt" : recoveryTarget === "dragon32" || originalSpectrumTarget(recoveryTarget) ? ".bas,.asm,.txt" : ".bas,.txt", (file) => { closeDialog(); void openSource(file); })}<button type="button" disabled={busy || Boolean(running)} onClick={() => { closeDialog(); restoreLegacyDraft(); }}>Restore browser draft</button></> : <><label className="browser-field">Computer<select value={recoveryTarget} onChange={(event) => setRecoveryTarget(event.currentTarget.value)}>{machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</select></label><p>{recoveryTarget === "vectrex" ? "Vectrex cartridge recovery is unavailable. Load a source file or project ZIP instead." : "Choose a BASIC programme file for this computer. Preview the recovered code, then edit a copy."}</p>{recoveryTarget !== "vectrex" && fileControl("Choose game or recording…", ".cas,.wav,.prg,.tap,.p,.ssd", (file) => { closeDialog(); void decompile(file, false); })}<p className="browser-muted">BASIC games can recover editable code. Dragon machine-code files can run using the bundled emulator and ROM. Their recovered 6809 assembly is an editable copy. Cartridge recovery is unsupported on the website. Originals are preserved.</p></>}
+        <p className="browser-muted">Local recovery stays in this browser. Download or use GitHub for a durable copy. Single-source BASIC, Dragon 32 RAM assembly, BBC Model B and Spectrum assembly, and Vectrex cartridge source projects are supported. Other assembly project types use the desktop edition.</p><label className="browser-field">Computer for source files<select value={recoveryTarget} onChange={(event) => setRecoveryTarget(event.currentTarget.value)}>{machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</select></label>{fileControl("Choose source file…", recoveryTarget === "vectrex" ? ".asm,.txt" : supportsAssembly(recoveryMachine) ? ".bas,.asm,.txt" : ".bas,.txt", (file) => { closeDialog(); void openSource(file); })}<button type="button" disabled={busy || Boolean(running)} onClick={() => { closeDialog(); restoreLegacyDraft(); }}>Restore browser draft</button></> : <><label className="browser-field">Computer<select value={recoveryTarget} onChange={(event) => setRecoveryTarget(event.currentTarget.value)}>{machines.map((machine) => <option key={machine.id} value={machine.id}>{machine.label}</option>)}</select></label><p>{recoveryTarget === "vectrex" ? "Vectrex cartridge recovery is unavailable. Load a source file or project ZIP instead." : "Choose a BASIC programme file for this computer. Preview the recovered code, then edit a copy."}</p>{recoveryTarget !== "vectrex" && fileControl("Choose game or recording…", ".cas,.wav,.prg,.tap,.p,.ssd", (file) => { closeDialog(); void decompile(file, false); })}<p className="browser-muted">BASIC games can recover editable code. Dragon machine-code files can run using the bundled emulator and ROM. Their recovered 6809 assembly is an editable copy. Cartridge recovery is unsupported on the website. Originals are preserved.</p></>}
     </BrowserDialog>}
   </div>;
 }

@@ -16,6 +16,8 @@
   const held = new Set();
   const physical = new Set();
   const queue = [];
+  const keyQueueLimit = 256;
+  const keyQueueWarning = "Wait for the previous text to finish.";
   const transport = new AbortController();
   let pending = [];
   let session, module, config, stopped = false, ready = false, frame, poll, keyboardPoll, audio, audioAt = 0, keyAt = 0, queuedKey;
@@ -43,15 +45,20 @@
   };
   const c64Codes = { up:11, down:10, left:8, right:9, space:32, break:3 };
   const keyNames = { up:"ArrowUp", down:"ArrowDown", left:"ArrowLeft", right:"ArrowRight", space:" ", break:"Escape" };
+  const clearKeyQueue = () => {
+    queue.length = 0;
+    if (status.textContent === keyQueueWarning) status.textContent = "Running locally";
+  };
   const key = (name, down) => {
     if (!ready) return;
     if (config.core === "c64") module._studio_key(c64Codes[name], down ? 1 : 0);
     else {
+      if (config.core === "mame-bbc" && name === "break" && down) clearKeyQueue();
       const code = { up:38, down:40, left:37, right:39, space:32, break:27 }[name];
       canvas.dispatchEvent(new KeyboardEvent(down ? "keydown" : "keyup", { key:keyNames[name], code:name === "space" ? "Space" : name === "break" ? "Escape" : keyNames[name], keyCode:code, which:code, bubbles:true }));
     }
   };
-  const release = () => { for (const name of held) key(name, false); held.clear(); if (config?.core === "c64") { for (const code of physical) module?._studio_key(code,0); physical.clear(); } if (queuedKey !== undefined && config?.core === "c64") module?._studio_key(queuedKey, 0); queuedKey = undefined; queue.length = 0; };
+  const release = () => { for (const name of held) key(name, false); held.clear(); if (config?.core === "c64") { for (const code of physical) module?._studio_key(code,0); physical.clear(); } if (queuedKey !== undefined && config?.core === "c64") module?._studio_key(queuedKey, 0); queuedKey = undefined; clearKeyQueue(); };
   const stop = () => {
     if (stopped) return;
     release(); stopped = true; transport.abort(); for (const bytes of pending) bytes.fill(0); pending = []; ready = false; cancelAnimationFrame(frame); clearInterval(poll); clearInterval(keyboardPoll);
@@ -67,7 +74,12 @@
   const started = () => {
     if (stopped) return;
     ready = true; for (const element of document.querySelectorAll("button, input")) element.disabled = false;
-    if (config.core !== "c64") keyboardPoll = setInterval(() => { if (queue.length && module._eightbit_key(queue[0])) queue.shift(); }, 100);
+    if (config.core !== "c64") keyboardPoll = setInterval(() => {
+      if (queue.length && module._eightbit_key(queue[0])) {
+        queue.shift();
+        if (!queue.length) clearKeyQueue();
+      }
+    }, 100);
     status.textContent = "Running locally"; canvas.focus(); send("ready");
   };
   document.getElementById("audio").addEventListener("click", async () => {
@@ -82,7 +94,7 @@
     if (!ready) return;
     const text = keys.value;
     if (!/^[\x20-\x7e]{0,128}$/.test(text)) { status.textContent = "Use up to 128 ASCII characters."; return; }
-    if (queue.length + text.length + 1 > 256) { status.textContent = "Wait for the previous text to finish."; return; }
+    if (queue.length + text.length + 1 > keyQueueLimit) { status.textContent = keyQueueWarning; return; }
     queue.push(...Array.from(`${config.core === "c64" ? text.toUpperCase() : text}\r`, (char) => char.charCodeAt(0)));
     keys.value = ""; canvas.focus();
   };
@@ -98,6 +110,27 @@
     button.addEventListener("keydown", (event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); down(); } });
     button.addEventListener("keyup", (event) => { event.stopPropagation(); up(); });
   }
+  // The browser MAME build omits SDL text events. Submit BBC text to MAME's
+  // natural keyboard and leave Enter to SDL when it has no pending text to overtake.
+  window.addEventListener("keydown", (event) => {
+    if (!ready || config.core !== "mame-bbc" || event.target !== canvas || !event.isTrusted ||
+        event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (event.key === "Escape") {
+      clearKeyQueue();
+      return;
+    }
+    if (event.key === "Enter" && !queue.length) return;
+    let code;
+    if (event.key === "Enter") code = 13;
+    else if (event.key === "Backspace" || event.key === "Delete") code = 8;
+    else if (/^[\x20-\x7e]$/.test(event.key)) code = event.key.charCodeAt(0);
+    else return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat && queue.length) return;
+    if (queue.length < keyQueueLimit) queue.push(code);
+    else status.textContent = keyQueueWarning;
+  }, true);
   canvas.addEventListener("keydown", (event) => {
     if (!ready || config.core !== "c64") return;
     event.preventDefault();
